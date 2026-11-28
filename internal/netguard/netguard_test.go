@@ -14,6 +14,7 @@ func TestPublic(t *testing.T) {
 		"::1", "::", "fe80::1", "fc00::1", "fd00:ec2::254", "ff02::1",
 		"::ffff:127.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:7f00:0001::1",
 		"2001:db8::1",
+		"::1%lo0", "fe80::1%eth0", "fd00:ec2::254%x", "::1%.example.com",
 	}
 	for _, s := range private {
 		if Public(netip.MustParseAddr(s)) {
@@ -29,7 +30,7 @@ func TestPublic(t *testing.T) {
 
 func TestDialRefusesPrivate(t *testing.T) {
 	dial := DialContext(nil)
-	for _, addr := range []string{"127.0.0.1:80", "[::1]:80", "169.254.169.254:80"} {
+	for _, addr := range []string{"127.0.0.1:80", "[::1]:80", "169.254.169.254:80", "[::1%lo0]:80", "[::1%.example.com]:80"} {
 		if c, err := dial(context.Background(), "tcp", addr); err == nil {
 			c.Close()
 			t.Fatalf("dialed %s", addr)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -484,11 +485,22 @@ func hostAllowed(host string, rules []string) (exact, ok bool) {
 		if r == host {
 			return true, true
 		}
-		if strings.HasPrefix(r, "*.") && strings.HasSuffix(host, r[1:]) && host != r[2:] {
+		if strings.HasPrefix(r, "*.") && strings.HasSuffix(host, r[1:]) && host != r[2:] && !ipLiteral(host) {
 			return false, true
 		}
 	}
 	return false, false
+}
+
+// ipLiteral reports whether host is an IP address rather than a DNS name.
+// A wildcard rule names DNS names only; an IPv6 literal with a zone such as
+// "::1%.example.com" must not satisfy "*.example.com".
+func ipLiteral(host string) bool {
+	if strings.ContainsAny(host, ":%") {
+		return true
+	}
+	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil
 }
 
 func commandAllowed(name string, allow []string) bool {

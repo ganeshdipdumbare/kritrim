@@ -93,12 +93,15 @@ type gemThinking struct {
 func (m *geminiModel) Generate(ctx context.Context, req Request) (*Response, error) {
 	body := m.request(req)
 	b, _ := json.Marshal(body)
-	u := strings.TrimSuffix(m.cfg.BaseURL, "/") + "/v1beta/models/" + m.name + ":generateContent?key=" + m.cfg.APIKey
+	u := strings.TrimSuffix(m.cfg.BaseURL, "/") + "/v1beta/models/" + m.name + ":generateContent"
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
+	// The key goes in a header, never the URL: net/http quotes the full URL
+	// in transport errors, which reach logs, audit entries and sealed boxes.
+	hreq.Header.Set("x-goog-api-key", m.cfg.APIKey)
 	for k, v := range m.cfg.Headers {
 		hreq.Header.Set(k, v)
 	}
@@ -124,12 +127,15 @@ func (m *geminiModel) Stream(ctx context.Context, req Request, emit func(Delta))
 	}
 	body := m.request(req)
 	b, _ := json.Marshal(body)
-	u := strings.TrimSuffix(m.cfg.BaseURL, "/") + "/v1beta/models/" + m.name + ":streamGenerateContent?alt=sse&key=" + m.cfg.APIKey
+	u := strings.TrimSuffix(m.cfg.BaseURL, "/") + "/v1beta/models/" + m.name + ":streamGenerateContent?alt=sse"
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
+	// The key goes in a header, never the URL: net/http quotes the full URL
+	// in transport errors, which reach logs, audit entries and sealed boxes.
+	hreq.Header.Set("x-goog-api-key", m.cfg.APIKey)
 	for k, v := range m.cfg.Headers {
 		hreq.Header.Set(k, v)
 	}

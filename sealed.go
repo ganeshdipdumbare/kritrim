@@ -252,13 +252,26 @@ func (b *boxHost) acquire(ctx context.Context) (context.Context, *activeRun, fun
 	return cctx, r, func() { stop(); cancel(); r.leases.Done() }, nil
 }
 
+// redacted wraps a handler so no error it returns carries a host secret
+// back to the box. Errors from the HTTP stack quote the request URL, which
+// holds substituted secret values once placeholders are spliced in.
+func (b *boxHost) redacted(fn handlerFunc) handlerFunc {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		v, err := fn(ctx, raw)
+		if err != nil {
+			return v, errors.New(b.a.redactor.redact(err.Error()))
+		}
+		return v, nil
+	}
+}
+
 func (b *boxHost) register() {
-	b.p.handle("model", b.model)
-	b.p.handle("http", b.http)
-	b.p.handle("secret", b.secret)
-	b.p.handle("tool", b.tool)
-	b.p.handle("approve", b.approve)
-	b.p.handle("audit", b.audit)
+	b.p.handle("model", b.redacted(b.model))
+	b.p.handle("http", b.redacted(b.http))
+	b.p.handle("secret", b.redacted(b.secret))
+	b.p.handle("tool", b.redacted(b.tool))
+	b.p.handle("approve", b.redacted(b.approve))
+	b.p.handle("audit", b.redacted(b.audit))
 	b.p.handle("event", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var e Event
 		if err := json.Unmarshal(raw, &e); err != nil {
@@ -754,7 +767,7 @@ func hostListed(host string, rules []string) bool {
 		if r == host {
 			return true
 		}
-		if strings.HasPrefix(r, "*.") && strings.HasSuffix(host, r[1:]) {
+		if strings.HasPrefix(r, "*.") && strings.HasSuffix(host, r[1:]) && !ipLiteral(host) {
 			return true
 		}
 	}

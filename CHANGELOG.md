@@ -4,7 +4,27 @@ All notable changes. kritrim follows [semantic versioning](https://semver.org)
 from v1.0.0 on; see [docs/API.md](docs/API.md) for what the promise covers and
 [docs/MIGRATING.md](docs/MIGRATING.md) for moving from v0.9.
 
-## Unreleased
+## v1.0.5 — 2026-11-28
+
+### Security
+
+- **Zoned IPv6 addresses no longer pass the private-address check.**
+  `netguard.Public` treated scoped literals such as `::1%lo0` or
+  `fe80::1%eth0` as public, and a wildcard host rule like `*.example.com`
+  matched `[::1%25.example.com]`. Wildcard egress (`http_request`,
+  `web_fetch`, sealed HTTP), A2A push URLs and A2A file fetches could reach
+  IPv6 loopback and link-local services. Zoned addresses are now never
+  public, and wildcard rules match DNS names only, never IP literals.
+- **The Gemini API key is sent in the `x-goog-api-key` header.** It used to
+  be in the request URL, which `net/http` repeats in transport errors, so a
+  canceled or failed call could put the key into audit entries, traces, logs
+  and sealed-box replies.
+- **Errors returned to a sealed box are redacted.** After placeholders were
+  replaced with secret values, an invalid scheme or a failed dial returned
+  the full URL to the box, so it could read the plaintext secret. Every
+  host-to-box error now passes through the host redactor.
+
+## v1.0.2 — 2026-11-18
 
 ### Fixed
 
