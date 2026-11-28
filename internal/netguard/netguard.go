@@ -44,7 +44,11 @@ func mustPrefixes(s ...string) []netip.Prefix {
 
 // Public reports whether ip is a globally routable unicast address.
 func Public(ip netip.Addr) bool {
-	if !ip.IsValid() {
+	// A zoned address (fe80::1%eth0, ::1%lo0) is scoped to one link or
+	// host and never globally routable. netip prefixes never contain a
+	// zoned address, so without this check the blocklist below would miss
+	// it and treat loopback or link-local as public.
+	if !ip.IsValid() || ip.Zone() != "" {
 		return false
 	}
 	ip = ip.Unmap()

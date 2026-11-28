@@ -2,8 +2,11 @@ package kritrim
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -178,14 +181,41 @@ func (r *redactor) add(v string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Error strings rarely hold a secret verbatim: net/http quotes URLs
+	// percent-encoded, and %q backslash-escapes. Redact those forms too.
+	for _, f := range secretForms(v) {
+		r.addLocked(f)
+	}
+	// Longest first, so overlapping secrets redact fully.
+	sort.Slice(r.values, func(i, j int) bool { return len(r.values[i]) > len(r.values[j]) })
+}
+
+func secretForms(v string) []string {
+	vs := []string{v}
+	// URL parsing decodes any %XX already in a value placed in a URL.
+	if u, err := url.PathUnescape(v); err == nil && u != v {
+		vs = append(vs, u)
+	}
+	var out []string
+	for _, v := range vs {
+		q := strconv.Quote(v)
+		j, _ := json.Marshal(v)
+		out = append(out, v, url.PathEscape(v), url.QueryEscape(v),
+			(&url.URL{Path: v}).EscapedPath(), q[1:len(q)-1], string(j[1:len(j)-1]))
+	}
+	return out
+}
+
+func (r *redactor) addLocked(v string) {
+	if len(v) < 4 {
+		return
+	}
 	for _, old := range r.values {
 		if old == v {
 			return
 		}
 	}
 	r.values = append(r.values, v)
-	// Longest first, so overlapping secrets redact fully.
-	sort.Slice(r.values, func(i, j int) bool { return len(r.values[i]) > len(r.values[j]) })
 }
 
 func (r *redactor) redact(s string) string {

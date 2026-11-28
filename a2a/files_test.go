@@ -147,3 +147,15 @@ func TestClientAsGraphNode(t *testing.T) {
 		t.Fatalf("res=%v err=%v sent=%q", res, err, m.last.Content)
 	}
 }
+
+func TestWildcardFileHostsIgnoreIPLiterals(t *testing.T) {
+	rules := []string{"*.example.com", "*.0.0.1"}
+	for _, h := range []string{"::1%.example.com", "[::1%.example.com]", "127.0.0.1", "fe80::1%.example.com"} {
+		if allowed(h, rules) {
+			t.Errorf("allowed(%q) matched a wildcard rule", h)
+		}
+	}
+	if !allowed("files.example.com", rules) {
+		t.Fatal("a real subdomain no longer matches")
+	}
+}
