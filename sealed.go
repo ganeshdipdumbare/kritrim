@@ -348,11 +348,22 @@ func (b *boxHost) http(ctx context.Context, raw json.RawMessage) (any, error) {
 	if refersToHostSecret(r) {
 		return nil, errors.New("kritrim: a sealed box may not name host secrets with secret://; use the secret RPC")
 	}
+	// Check the URL while it still holds placeholders, so a malformed or
+	// non-HTTP request fails before any secret is spliced in.
+	if u, err := url.Parse(r.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("kritrim: sealed http needs an absolute http or https URL")
+	}
 	if err := b.substitute(&r); err != nil {
 		return nil, err
 	}
 	resp, err := b.a.env.HTTP(ctx, r)
 	if err != nil {
+		// A *url.Error quotes the URL, which now holds secret values in an
+		// escaped form the redactor may not recognize. Keep only the cause.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, fmt.Errorf("kritrim: http %s failed: %w", strings.ToLower(ue.Op), ue.Err)
+		}
 		return nil, err
 	}
 	resp.Body = []byte(b.a.redactor.redact(string(resp.Body)))

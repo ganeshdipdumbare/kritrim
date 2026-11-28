@@ -10,6 +10,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -96,11 +97,22 @@ func allowed(host string, rules []string) bool {
 	host = strings.ToLower(host)
 	for _, r := range rules {
 		r = strings.ToLower(strings.TrimSpace(r))
-		if r == host || (strings.HasPrefix(r, "*.") && strings.HasSuffix(host, r[1:])) {
+		if r == host || (strings.HasPrefix(r, "*.") && strings.HasSuffix(host, r[1:]) && !ipLiteral(host)) {
 			return true
 		}
 	}
 	return false
+}
+
+// ipLiteral reports whether host is an IP address rather than a DNS name.
+// Wildcard rules name DNS names only, so "*.0.0.1" never matches 127.0.0.1
+// and "*.example.com" never matches the zoned literal "::1%.example.com".
+func ipLiteral(host string) bool {
+	if strings.ContainsAny(host, ":%") {
+		return true
+	}
+	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil
 }
 
 func (c *Client) headers(ctx context.Context, req *http.Request) error {

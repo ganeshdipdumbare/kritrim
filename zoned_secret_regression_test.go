@@ -91,7 +91,9 @@ func TestGeminiKeyNotInURL(t *testing.T) {
 // Errors from brokered HTTP quote the URL after placeholders are replaced
 // with secret values; the box must only ever see them redacted.
 func TestSealedHTTPErrorsAreRedacted(t *testing.T) {
-	const secret = "DUMMY-sealed-secret-7788"
+	// Spaces, quotes, backslashes, % and non-ASCII text are escaped in
+	// error strings, so the secret never appears there verbatim.
+	const secret = `DUMMY sec"ret\é%7788`
 	t.Setenv("KRITRIM_TEST_SEALED_SECRET", secret)
 	b := testBoxHost(t, Config{}, Sealed{Secrets: map[string][]string{"KRITRIM_TEST_SEALED_SECRET": {"127.0.0.1", "api.example.test"}}})
 	b.cur = newActiveRun(context.Background(), "", "", "r1", nil)
@@ -102,15 +104,32 @@ func TestSealedHTTPErrorsAreRedacted(t *testing.T) {
 	}
 	for _, u := range []string{
 		"ftp://api.example.test/" + ph.(string), // rejected scheme
-		"http://127.0.0.1:1/" + ph.(string),     // dial failure
+		"http://127.0.0.1:1/" + ph.(string),     // dial failure, path
+		"http://127.0.0.1:1/x?q=" + ph.(string), // dial failure, query
 	} {
 		raw, _ := json.Marshal(httpRequest{Method: http.MethodGet, URL: u})
 		_, err := b.redacted(b.http)(context.Background(), raw)
 		if err == nil {
 			t.Fatalf("%s: expected an error", u)
 		}
-		if strings.Contains(err.Error(), secret) {
+		if strings.Contains(err.Error(), "DUMMY") {
 			t.Fatalf("%s: box saw the secret: %v", u, err)
+		}
+	}
+}
+
+func TestRedactorCoversEncodedForms(t *testing.T) {
+	const secret = `DUMMY sec"ret\é%7788`
+	r := &redactor{}
+	r.add(secret)
+	for _, s := range []string{
+		secret,
+		`DUMMY%20sec%22ret%5C%C3%A9w88`, // parsed and re-encoded path
+		`DUMMY sec\"ret\\é%7788`,        // %q
+		`DUMMY+sec%22ret%5C%C3%A9%257788`,
+	} {
+		if got := r.redact("x " + s + " y"); strings.Contains(got, "DUMMY") {
+			t.Errorf("not redacted: %q", got)
 		}
 	}
 }

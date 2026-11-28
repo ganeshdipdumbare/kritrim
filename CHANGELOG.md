@@ -14,15 +14,51 @@ from v1.0.0 on; see [docs/API.md](docs/API.md) for what the promise covers and
   matched `[::1%25.example.com]`. Wildcard egress (`http_request`,
   `web_fetch`, sealed HTTP), A2A push URLs and A2A file fetches could reach
   IPv6 loopback and link-local services. Zoned addresses are now never
-  public, and wildcard rules match DNS names only, never IP literals.
+  public, and wildcard rules in egress, sealed secret bindings and A2A
+  `FileHosts` / `ClientConfig.AllowHosts` match DNS names only, never IP
+  literals.
 - **The Gemini API key is sent in the `x-goog-api-key` header.** It used to
   be in the request URL, which `net/http` repeats in transport errors, so a
   canceled or failed call could put the key into audit entries, traces, logs
   and sealed-box replies.
-- **Errors returned to a sealed box are redacted.** After placeholders were
-  replaced with secret values, an invalid scheme or a failed dial returned
-  the full URL to the box, so it could read the plaintext secret. Every
-  host-to-box error now passes through the host redactor.
+- **Errors returned to a sealed box no longer reveal secrets.** After
+  placeholders were replaced with secret values, an invalid scheme or a
+  failed dial returned the full URL to the box, so it could read the
+  plaintext secret. The URL is now checked before substitution, transport
+  errors no longer quote the URL, and every host-to-box error passes through
+  the redactor, which now also matches percent-encoded and quoted forms of
+  each secret.
+
+## v1.0.4 — 2026-11-20
+
+### Changed
+
+- **Release publishing can be resumed.** The release workflow can be rerun
+  by hand for a tag, finishes a draft release left by a failed run, and
+  leaves an already published release unchanged. The API compatibility
+  check compares against the newest published module version.
+
+## v1.0.3 — 2026-11-20
+
+### Added
+
+- **Scoped HTTP access.** `HTTPConfig.Endpoints` and `Sealed.Endpoints`
+  narrow egress by port, method and path. `Endpoint.Audit` reports
+  out-of-scope requests instead of refusing them.
+- **Secret host bindings.** `Config.SecretHosts` binds a secret to the hosts
+  it may be sent to. Without a binding, a secret goes only to an exactly
+  listed host, never one reached through a wildcard.
+- **`Confined` sandbox.** A Linux-only host sandbox built on Landlock and
+  seccomp, with a private writable workspace and no network by default. It
+  fails closed when the kernel cannot enforce the requested restrictions.
+
+### Changed
+
+- **Docker sandboxes are hardened by default.** They drop all capabilities,
+  set no-new-privileges, disable core dumps, use a private IPC namespace,
+  have no network, and are capped at 2 GB memory, 2 CPUs and 512 processes.
+  `DockerConfig.Strict` adds an unprivileged user and a read-only root
+  filesystem.
 
 ## v1.0.2 — 2026-11-18
 
