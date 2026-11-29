@@ -175,3 +175,38 @@ func TestJobsWithoutThread(t *testing.T) {
 		t.Fatal("another user read the job")
 	}
 }
+
+// Runs with neither thread nor user each get their own scope: no shared
+// quota, no reading another run's job.
+func TestJobsAnonymousRunsIsolated(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	tool := NewTool("slow", "s", func(ctx context.Context, in struct{}) (string, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return "", nil
+	})
+	jobs := NewJobs(JobsConfig{Max: 1})
+	defer jobs.Close()
+	a := newAgent(t, Config{
+		Model: Mock(TurnTool("slow", map[string]any{}), Turn{Text: "a"}, TurnTool("slow", map[string]any{}), Turn{Text: "b"}),
+		Tools: jobs.Wrap(tool),
+	})
+	r1, err := a.Run(context.Background(), "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := jobField(t, r1.Steps[0].ToolResults[0].Content, "job_id")
+	r2, err := a.Run(context.Background(), "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := r2.Steps[0].ToolResults[0]; r.IsError {
+		t.Fatalf("one anonymous run's jobs used up another's quota: %+v", r)
+	}
+	if _, err := a.CallTool(context.Background(), "job_cancel", map[string]any{"job_id": id}); err == nil {
+		t.Fatal("anonymous caller reached another run's job")
+	}
+}

@@ -267,7 +267,7 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal("both message and error")
 		}
 		if m != nil {
-			if out := s.handle(context.Background(), m, nil); out != nil {
+			if out := s.handle(context.Background(), m, nil, nil); out != nil {
 				if _, err := json.Marshal(out); err != nil {
 					t.Fatal(err)
 				}
@@ -281,7 +281,7 @@ func FuzzDecode(f *testing.F) {
 
 func must(b []byte, _ error) []byte { return b }
 
-func TestStdioEOFCancelsInFlight(t *testing.T) {
+func TestStdioEOFCancelsInFlightAfterGrace(t *testing.T) {
 	started := make(chan struct{})
 	a := backend(t, kritrim.Config{Tools: []kritrim.Tool{
 		kritrim.NewTool("hang", "h", func(ctx context.Context, in struct{}) (string, error) {
@@ -290,10 +290,11 @@ func TestStdioEOFCancelsInFlight(t *testing.T) {
 			return "", ctx.Err()
 		}),
 	}})
-	s, _ := New(a, Config{})
+	s, _ := New(a, Config{Grace: 100 * time.Millisecond})
 	inR, inW := io.Pipe()
+	var out bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- s.ServeStdio(context.Background(), inR, io.Discard) }()
+	go func() { done <- s.ServeStdio(context.Background(), inR, &out) }()
 	inW.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hang"}}` + "\n"))
 	<-started
 	inW.Close()
@@ -305,6 +306,57 @@ func TestStdioEOFCancelsInFlight(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("ServeStdio hung on EOF with a call in flight")
 	}
+	// Cut short by shutdown, not by the client: it still gets an answer.
+	if !strings.Contains(out.String(), `"id":1`) || !strings.Contains(out.String(), `"isError":true`) {
+		t.Fatalf("no shutdown reply: %s", out.String())
+	}
+}
+
+// A script that writes one call and closes stdin at once still gets it back.
+func TestStdioOneShot(t *testing.T) {
+	s, _ := New(backend(t, kritrim.Config{}), Config{})
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":40}}}` + "\n")
+	var out bytes.Buffer
+	if err := s.ServeStdio(context.Background(), in, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"text":"42"`) {
+		t.Fatalf("result lost: %q", out.String())
+	}
+}
+
+// Background jobs started over one stdio connection can be read back on it.
+func TestStdioJobsPerConnection(t *testing.T) {
+	jobs := kritrim.NewJobs(kritrim.JobsConfig{})
+	defer jobs.Close()
+	quick := kritrim.NewTool("quick", "q", func(ctx context.Context, in struct{}) (string, error) { return "ok", nil })
+	a := backend(t, kritrim.Config{Tools: jobs.Wrap(quick)})
+	s, _ := New(a, Config{})
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	go func() { s.ServeStdio(context.Background(), inR, outW); outW.Close() }()
+	rd := bufio.NewReader(outR)
+	recv := func() string { line, _ := rd.ReadString('\n'); return line }
+	inW.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quick"}}` + "\n"))
+	first := recv()
+	var rep struct {
+		Result struct {
+			Content []struct{ Text string } `json:"content"`
+		} `json:"result"`
+	}
+	var started struct {
+		JobID string `json:"job_id"`
+	}
+	if json.Unmarshal([]byte(first), &rep) != nil || len(rep.Result.Content) == 0 ||
+		json.Unmarshal([]byte(rep.Result.Content[0].Text), &started) != nil || started.JobID == "" {
+		t.Fatalf("no job id: %s", first)
+	}
+	id := started.JobID
+	inW.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job_wait","arguments":{"job_id":"` + id + `"}}}` + "\n"))
+	if got := recv(); !strings.Contains(got, `done`) || strings.Contains(got, `"isError":true`) {
+		t.Fatalf("job unreadable on its own connection: %s", got)
+	}
+	inW.Close()
 }
 
 func TestStdioDuplicateIDRefused(t *testing.T) {

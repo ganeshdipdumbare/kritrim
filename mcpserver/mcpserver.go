@@ -18,6 +18,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +71,9 @@ type Config struct {
 	// Concurrency caps tool calls in flight on one stdio connection.
 	// Default 8.
 	Concurrency int
+	// Grace is how long, after stdin closes, calls in flight may finish and
+	// reply before they are cancelled. Default 5 seconds.
+	Grace time.Duration
 }
 
 // Server is an MCP server for one agent.
@@ -95,6 +100,9 @@ func New(a *kritrim.Agent, cfg Config) (*Server, error) {
 	}
 	if cfg.Concurrency <= 0 {
 		cfg.Concurrency = 8
+	}
+	if cfg.Grace <= 0 {
+		cfg.Grace = 5 * time.Second
 	}
 	all := map[string]kritrim.Tool{}
 	for _, t := range a.Tools() {
@@ -193,7 +201,11 @@ func decode(b []byte) (*message, *message) {
 }
 
 // handle runs one request and returns its reply, or nil for a notification.
-func (s *Server) handle(ctx context.Context, m *message, opts []kritrim.Option) *message {
+//
+// pre are the transport's defaults (a connection thread), which
+// Config.Options may override; post are Auth's identity options, which
+// nothing overrides.
+func (s *Server) handle(ctx context.Context, m *message, pre, post []kritrim.Option) *message {
 	switch m.Method {
 	case "initialize":
 		var p struct {
@@ -239,7 +251,7 @@ func (s *Server) handle(ctx context.Context, m *message, opts []kritrim.Option) 
 		}
 		ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 		defer cancel()
-		all := append(append([]kritrim.Option(nil), s.cfg.Options...), opts...)
+		all := append(append(append([]kritrim.Option(nil), pre...), s.cfg.Options...), post...)
 		out, err := s.agent.CallTool(ctx, p.Name, p.Arguments, all...)
 		if err != nil {
 			text := err.Error()
@@ -261,12 +273,18 @@ func (s *Server) handle(ctx context.Context, m *message, opts []kritrim.Option) 
 }
 
 // ServeStdio serves newline-delimited JSON-RPC on r and w until r ends or
-// ctx is done; either one cancels the calls still running. Tool calls run
-// concurrently, up to Config.Concurrency, a notifications/cancelled from the
-// client cancels its call, and a call reusing the id of one in flight is
-// refused.
+// ctx is done. When r ends, calls in flight get Config.Grace to finish and
+// reply, then are cancelled; when ctx is done they are cancelled at once.
+// Tool calls run concurrently, up to Config.Concurrency, a
+// notifications/cancelled from the client cancels its call (which then gets
+// no reply), and a call reusing the id of one in flight is refused.
+//
+// Each connection runs its calls on a thread of its own, so background jobs
+// a client starts stay visible to it and to no other connection;
+// Config.Options can set a Thread instead.
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
+	conn := []kritrim.Option{kritrim.Thread("mcp-stdio-" + randomID())}
 	var wmu sync.Mutex
 	enc := json.NewEncoder(w)
 	send := func(m *message) {
@@ -276,15 +294,26 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	}
 	var (
 		cmu     sync.Mutex
-		cancels = map[string]context.CancelFunc{}
+		cancels = map[string]*inflight{}
 		wg      sync.WaitGroup
 		sem     = make(chan struct{}, s.cfg.Concurrency)
 	)
-	// Closing stdin is how MCP clients shut a stdio server down: cancel the
-	// calls still running, then wait for them, so the server stops promptly.
+	// Closing stdin is how MCP clients shut a stdio server down, and also
+	// how a one-shot script says it has nothing more to send: give calls in
+	// flight a grace period to answer, then cancel the rest, so the server
+	// neither drops fresh results nor hangs on a slow tool.
 	defer func() {
+		idle := make(chan struct{})
+		go func() { wg.Wait(); close(idle) }()
+		grace := time.NewTimer(s.cfg.Grace)
+		defer grace.Stop()
+		select {
+		case <-idle:
+		case <-grace.C:
+		case <-ctx.Done():
+		}
 		stop()
-		wg.Wait()
+		<-idle
 	}()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), MaxMessage)
@@ -334,13 +363,14 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			_ = json.Unmarshal(m.Params, &p)
 			cmu.Lock()
 			if c := cancels[string(p.RequestID)]; c != nil {
-				c()
+				c.byClient = true
+				c.cancel()
 			}
 			cmu.Unlock()
 			continue
 		}
 		if m.Method != "tools/call" {
-			if out := s.handle(ctx, m, nil); out != nil && m.isRequest() {
+			if out := s.handle(ctx, m, conn, nil); out != nil && m.isRequest() {
 				send(out)
 			}
 			continue
@@ -360,21 +390,23 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			return ctx.Err()
 		}
 		cctx, cancel := context.WithCancel(ctx)
+		call := &inflight{cancel: cancel}
 		cmu.Lock()
-		cancels[key] = cancel
+		cancels[key] = call
 		cmu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			out := s.handle(cctx, m, nil)
+			defer cancel()
+			out := s.handle(cctx, m, conn, nil)
 			cmu.Lock()
 			delete(cancels, key)
+			// Only a call the client itself cancelled goes unanswered, per
+			// the spec; one cut short by shutdown still reports what happened.
+			byClient := call.byClient
 			cmu.Unlock()
-			// A call the client cancelled gets no reply, per the spec.
-			cancelled := cctx.Err() != nil
-			cancel()
-			if out != nil && m.isRequest() && !cancelled {
+			if out != nil && m.isRequest() && !byClient {
 				send(out)
 			}
 		}()
@@ -424,7 +456,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.handle(r.Context(), m, opts))
+	// Stateless HTTP has no connection to scope by: calls share one thread,
+	// and Auth's User keeps callers' background jobs apart.
+	writeJSON(w, http.StatusOK, s.handle(r.Context(), m, httpThread, opts))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -466,4 +500,18 @@ func isLoopbackHost(h string) bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
+}
+
+// inflight is one stdio tools/call still running.
+type inflight struct {
+	cancel   context.CancelFunc
+	byClient bool // cancelled by notifications/cancelled; guarded by cmu
+}
+
+var httpThread = []kritrim.Option{kritrim.Thread("mcp-http")}
+
+func randomID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }

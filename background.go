@@ -34,8 +34,9 @@ type JobsConfig struct {
 // validation, authorization, hooks and approval apply to the call that
 // starts the job, which returns {"job_id": ...} at once. Wrap also adds
 // job_status, job_wait and job_cancel. A job is visible only to the thread
-// and user that started it (with no thread, to that user: give MCP or
-// CallTool callers distinct kritrim.User values), and it is not stopped
+// and user that started it; with no thread, to that user; with neither, to
+// that one run (mcpserver gives each stdio connection its own thread). The
+// running-job cap, JobsConfig.Max, is per scope too. A job is not stopped
 // when that run ends: Close, the job's Timeout or job_cancel stops it. Jobs
 // live in this process; they do not survive a restart.
 type Jobs struct {
@@ -78,14 +79,18 @@ func NewJobs(cfg JobsConfig) *Jobs {
 // Close cancels every running job. Safe to call twice.
 func (j *Jobs) Close() { j.cancel() }
 
-// jobScope keys a job to whoever may see it: the thread and user, or, for a
-// call with no thread (CallTool, an MCP client), the user alone. Every
-// CallTool gets a fresh run ID, so the run cannot be the key.
+// jobScope keys a job to whoever may see it: the thread and user; with no
+// thread, a named user; with neither, the run alone, so anonymous runs never
+// share a quota or see each other's jobs. (A thread-less, user-less CallTool
+// is its own run, so its jobs cannot be read back: give it a Thread or User.)
 func jobScope(ctx context.Context) string {
 	if t := ThreadFrom(ctx); t != "" {
 		return "thread:" + t + "\x00" + UserFrom(ctx)
 	}
-	return "user:" + UserFrom(ctx)
+	if u := UserFrom(ctx); u != "" {
+		return "user:" + u
+	}
+	return "run:" + RunIDFrom(ctx)
 }
 
 // Wrap returns tools that start each of tools in the background, followed by
