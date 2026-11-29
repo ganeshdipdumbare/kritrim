@@ -1,0 +1,282 @@
+package mcpserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ganeshdipdumbare/kritrim"
+)
+
+type addIn struct {
+	A int `json:"a"`
+	B int `json:"b"`
+}
+
+func backend(t *testing.T, cfg kritrim.Config) *kritrim.Agent {
+	t.Helper()
+	if cfg.Model == nil {
+		cfg.Model = kritrim.Mock()
+	}
+	cfg.Tools = append(cfg.Tools,
+		kritrim.NewTool("add", "Add two numbers", func(ctx context.Context, in addIn) (int, error) { return in.A + in.B, nil }),
+		kritrim.Risky(kritrim.NewTool("wipe", "Delete everything", func(ctx context.Context, in struct{}) (string, error) { return "gone", nil })),
+	)
+	a, err := kritrim.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a
+}
+
+// TestInteropWithKritrimClient connects kritrim's own MCP client to the
+// server over HTTP and has an agent call a served tool.
+func TestInteropWithKritrimClient(t *testing.T) {
+	s, err := New(backend(t, kritrim.Config{}), Config{Name: "math"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	client, err := kritrim.New(kritrim.Config{
+		Model: kritrim.Mock(kritrim.TurnTool("math__add", map[string]any{"a": 2, "b": 3}), kritrim.Turn{Text: "done"}),
+		MCP:   []kritrim.MCPConfig{{Name: "math", URL: srv.URL}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var names []string
+	for _, tl := range client.Tools() {
+		names = append(names, tl.Name)
+	}
+	if strings.Join(names, ",") != "math__add" {
+		t.Fatalf("tools %v (risky tool must stay hidden)", names)
+	}
+	res, err := client.Run(context.Background(), "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Steps[0].ToolResults[0]; got.Content != "5" || got.IsError {
+		t.Fatalf("result %+v", got)
+	}
+}
+
+func call(t *testing.T, s *Server, body string, hdr map[string]string) (*http.Response, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:5555"
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Result(), out
+}
+
+func TestRiskyNeedsOptIn(t *testing.T) {
+	a := backend(t, kritrim.Config{})
+	if _, err := New(a, Config{Tools: []string{"wipe"}}); err == nil {
+		t.Fatal("risky tool exposed without AllowRisky")
+	}
+	if _, err := New(a, Config{Tools: []string{"nope"}}); err == nil {
+		t.Fatal("unknown tool accepted")
+	}
+	// Exposed, but without Config.Approve the call cannot be approved.
+	s, err := New(a, Config{Tools: []string{"wipe"}, AllowRisky: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out := call(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wipe"}}`, nil)
+	res := out["result"].(map[string]any)
+	if res["isError"] != true {
+		t.Fatalf("risky call ran unapproved: %v", out)
+	}
+}
+
+func TestRiskyWithApprove(t *testing.T) {
+	a := backend(t, kritrim.Config{Approve: func(ctx context.Context, r kritrim.Approval) (kritrim.Decision, error) { return kritrim.Approve(), nil }})
+	s, err := New(a, Config{Tools: []string{"wipe"}, AllowRisky: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out := call(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wipe"}}`, nil)
+	res := out["result"].(map[string]any)
+	if res["isError"] == true || !strings.Contains(jsonStr(res), "gone") {
+		t.Fatalf("%v", out)
+	}
+}
+
+func jsonStr(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+func TestHTTPGuards(t *testing.T) {
+	s, _ := New(backend(t, kritrim.Config{}), Config{})
+	ping := `{"jsonrpc":"2.0","id":"x","method":"ping"}`
+
+	if resp, _ := call(t, s, ping, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign origin: %d", resp.StatusCode)
+	}
+	if resp, out := call(t, s, ping, map[string]string{"Origin": "http://localhost:3000"}); resp.StatusCode != 200 || out["id"] != "x" {
+		t.Fatalf("loopback origin: %d %v", resp.StatusCode, out)
+	}
+	req := httptest.NewRequest("POST", "/", strings.NewReader(ping))
+	req.RemoteAddr = "203.0.113.9:1234"
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("remote without Auth: %d", rec.Code)
+	}
+	if resp, _ := call(t, s, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, nil); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("notification: %d", resp.StatusCode)
+	}
+	if resp, out := call(t, s, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, nil); resp.StatusCode != 400 || out["error"] == nil {
+		t.Fatalf("batch: %d %v", resp.StatusCode, out)
+	}
+	if _, out := call(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wipe"}}`, nil); out["error"] == nil {
+		t.Fatalf("hidden tool callable: %v", out)
+	}
+	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"` + strings.Repeat("a", MaxMessage) + `"}}`
+	if resp, _ := call(t, s, big, nil); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize: %d", resp.StatusCode)
+	}
+}
+
+func TestHTTPAuthIdentity(t *testing.T) {
+	var gotUser string
+	a := backend(t, kritrim.Config{Hooks: kritrim.Hooks{BeforeTool: func(ctx context.Context, e *kritrim.ToolEvent) error {
+		gotUser = kritrim.UserFrom(ctx)
+		return nil
+	}}})
+	s, _ := New(a, Config{
+		Auth: func(r *http.Request) ([]kritrim.Option, error) {
+			if r.Header.Get("Authorization") != "Bearer good" {
+				return nil, errors.New("no")
+			}
+			return []kritrim.Option{kritrim.User("alice")}, nil
+		},
+		AllowOrigins: []string{"https://app.example"},
+	})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":1,"b":1}}}`
+	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+	req.RemoteAddr = "203.0.113.9:1234"
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", rec.Code)
+	}
+	resp, out := call(t, s, body, map[string]string{"Authorization": "Bearer good", "Origin": "https://app.example"})
+	if resp.StatusCode != 200 || gotUser != "alice" || !strings.Contains(jsonStr(out), `"text":"2"`) {
+		t.Fatalf("%d user=%q %v", resp.StatusCode, gotUser, out)
+	}
+	if resp, _ := call(t, s, body, map[string]string{"Authorization": "Bearer good", "Origin": "http://localhost"}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("loopback origin allowed with Auth set: %d", resp.StatusCode)
+	}
+}
+
+func TestInvalidArgumentsRejected(t *testing.T) {
+	s, _ := New(backend(t, kritrim.Config{}), Config{})
+	_, out := call(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":"one"}}}`, nil)
+	if out["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("schema not enforced: %v", out)
+	}
+}
+
+func TestStdio(t *testing.T) {
+	slow := make(chan struct{})
+	a := backend(t, kritrim.Config{Tools: []kritrim.Tool{
+		kritrim.NewTool("slow", "waits", func(ctx context.Context, in struct{}) (string, error) {
+			close(slow)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}),
+	}})
+	s, _ := New(a, Config{Version: "9"})
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- s.ServeStdio(context.Background(), inR, outW); outW.Close() }()
+	rd := bufio.NewReader(outR)
+	send := func(s string) { inW.Write([]byte(s + "\n")) }
+	recv := func() map[string]any {
+		line, err := rd.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		json.Unmarshal(line, &m)
+		return m
+	}
+
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`)
+	init := recv()
+	if r := init["result"].(map[string]any); r["protocolVersion"] != "2024-11-05" || r["serverInfo"].(map[string]any)["version"] != "9" {
+		t.Fatalf("init %v", init)
+	}
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	list := recv()
+	if n := len(list["result"].(map[string]any)["tools"].([]any)); n != 2 { // add, slow; wipe hidden
+		t.Fatalf("tools %v", list)
+	}
+	// A slow call does not block the next one, and cancelling it sends no reply.
+	send(`{"jsonrpc":"2.0","id":"s","method":"tools/call","params":{"name":"slow"}}`)
+	<-slow
+	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"add","arguments":{"a":4,"b":5}}}`)
+	if r := recv(); r["id"] != float64(3) || !strings.Contains(jsonStr(r), `"text":"9"`) {
+		t.Fatalf("add %v", r)
+	}
+	send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"s"}}`)
+	send(`{"jsonrpc":"2.0","id":4,"method":"nope"}`)
+	if r := recv(); r["id"] != float64(4) || r["error"].(map[string]any)["code"] != float64(errNoMethod) {
+		t.Fatalf("expected only the method-not-found reply, got %v", r)
+	}
+	send(`not json`)
+	if r := recv(); r["error"].(map[string]any)["code"] != float64(errParse) {
+		t.Fatalf("parse %v", r)
+	}
+	inW.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeStdio did not return at EOF")
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	for _, s := range []string{`{"jsonrpc":"2.0","id":1,"method":"ping"}`, `[]`, `{"id":null}`, `{"jsonrpc":"2.0","id":{"x":1},"method":"a"}`, ``} {
+		f.Add([]byte(s))
+	}
+	s := &Server{cfg: Config{Name: "f", Version: "1", Timeout: time.Second}, byName: map[string]bool{}}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m, bad := decode(b)
+		if m != nil && bad != nil {
+			t.Fatal("both message and error")
+		}
+		if m != nil {
+			if out := s.handle(context.Background(), m, nil); out != nil {
+				if _, err := json.Marshal(out); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if bad != nil && !bytes.Contains(must(json.Marshal(bad)), []byte(`"error"`)) {
+			t.Fatal("error reply without error")
+		}
+	})
+}
+
+func must(b []byte, _ error) []byte { return b }

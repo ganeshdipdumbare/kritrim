@@ -4,6 +4,40 @@ All notable changes. kritrim follows [semantic versioning](https://semver.org)
 from v1.0.0 on; see [docs/API.md](docs/API.md) for what the promise covers and
 [docs/MIGRATING.md](docs/MIGRATING.md) for moving from v0.9.
 
+## Unreleased (v1.1.0)
+
+Additive; no v1 API changes.
+
+### Added
+
+- **Prompt caching beyond Anthropic.** `Config.PromptCache` now also places
+  `cachePoint` blocks after the system prompt and tools on Bedrock Converse.
+- **Cached-token usage.** `Usage.CacheRead` and `Usage.CacheWrite`, parsed
+  from Anthropic, Bedrock, OpenAI Chat, OpenAI Responses and Gemini, and
+  exported as `cache_read` / `cache_write` token metrics by `trace.OTel`.
+- **`cost` package.** `Table`, `Price`, `Of` and `Budget`: estimate a run's
+  cost from a caller-supplied price table and end a run that exceeds a
+  limit (`StopHook`).
+- **`StreamHandler`.** Serves `Agent.Stream` as Server-Sent Events, with
+  client-disconnect cancellation; `examples/sse`.
+- **`mcpserver` package.** Serves an agent's tools over MCP (stdio and
+  stateless Streamable HTTP) through `CallTool`, with Origin checks,
+  optional `Auth`, and Risky tools held back unless `AllowRisky`;
+  `examples/mcp-server`.
+- **Background tools.** `NewJobs`, `Jobs.Wrap`, and the `job_status`,
+  `job_wait` and `job_cancel` tools, scoped per thread.
+- **`multiagent.TeamTool`.** The model assembles a sequence or swarm of
+  agents at run time from a host factory and a tool allowlist, under a
+  shared token budget.
+- `Agent.Tools()` and `Tool.IsRisky()`.
+
+### Changed
+
+- **Anthropic and Bedrock `Usage.In` now include cached prompt tokens.**
+  Both providers report the cached prefix outside their input count; kritrim
+  now adds it back, so `In` means the whole prompt on every provider. With
+  caching on, `Limits.Tokens` counts those tokens, so budgets are stricter.
+
 ## v1.0.5 — 2026-11-28
 
 ### Security

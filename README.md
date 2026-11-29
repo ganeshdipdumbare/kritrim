@@ -43,12 +43,16 @@ kritrim.New(Config) (*Agent, error)
 (*Agent).Fork(ctx, from, to) error
 (*Agent).Session(ctx, id) (*Session, error)
 (*Agent).Cancel(runID) bool
+(*Agent).Tools() []Tool
 (*Agent).Close() error
 
 kritrim.NewTool(name, description, fn) Tool
 kritrim.NewRawTool(name, description, schema, fn) Tool
 kritrim.Risky(Tool) Tool
+(Tool).IsRisky() bool
 kritrim.SchemaOf(v) map[string]any
+kritrim.NewJobs(JobsConfig) *Jobs
+(*Jobs).Wrap(...Tool) []Tool
 
 kritrim.Thread(id) Option
 kritrim.Output(&v) Option
@@ -70,6 +74,7 @@ kritrim.AuditFile(path, ...AuditOption) AuditSink
 kritrim.AuditKey(key) AuditOption
 kritrim.VerifyAudit(path, ...AuditOption) error
 kritrim.Chain(...Hooks) Hooks
+kritrim.StreamHandler(agent, parse) http.Handler
 
 kritrim.KeepWindow() Strategy
 kritrim.Summarize(fn) Strategy
@@ -175,6 +180,26 @@ fact, trying the next model when a call keeps failing with a retryable
 error. They compose: fallbacks apply to whatever `Route` chose, and the
 audit log records the model the run actually used.
 
+### Prompt caching and cost
+
+`Config.PromptCache` marks the system prompt and tools as a cacheable
+prefix: `cache_control` on Anthropic, `cachePoint` on Bedrock Converse.
+OpenAI and Gemini cache automatically. Every provider reports what it read
+from or wrote to its cache in `Usage.CacheRead` and `Usage.CacheWrite`,
+which are part of `Usage.In`.
+
+`cost` prices usage from a table you supply (kritrim ships no prices; they
+go stale) and can stop a run that spends too much:
+
+```go
+prices := cost.Table{"claude-sonnet-4-5": {In: 3, Out: 15, CacheRead: 0.30, CacheWrite: 3.75}} // per 1M tokens
+usd, ok := cost.Of(prices, a.Model(), res.Usage)
+a, _ := kritrim.New(kritrim.Config{Model: model, Hooks: cost.Budget(prices, 0.50)}) // ends with StopHook
+```
+
+A key matches the same model with a date or `:`/`@` version suffix, never a
+different model that shares a prefix (`gpt-5` does not price `gpt-5-mini`).
+
 ## Tools
 
 ```go
@@ -229,6 +254,22 @@ Event types are constants: `EventText`, `EventReasoning`, `EventToolCall`,
 `Result.Stop` is one of `StopDone`, `StopMaxSteps`, `StopInterrupt`,
 `StopStopped`, `StopHook` and `StopGuardrail`. Breaking out early cancels the
 run.
+
+To stream to a browser, `StreamHandler` serves a run as Server-Sent Events,
+one `event: <type>` / `data: <Event JSON>` frame per event, and cancels the
+run when the client disconnects:
+
+```go
+http.Handle("POST /run", kritrim.StreamHandler(a, func(r *http.Request) (string, []kritrim.Option, error) {
+    user, err := authenticate(r) // yours
+    if err != nil { return "", nil, err } // its StatusCode() is used, else 400
+    prompt, _ := io.ReadAll(io.LimitReader(r.Body, 8<<10))
+    return string(prompt), []kritrim.Option{kritrim.Thread(user.ID), kritrim.User(user.ID)}, nil
+}))
+```
+
+A failed run ends with a generic `error` event; the cause stays on the
+server. See `examples/sse` for a page that reads the stream with `fetch`.
 
 ## Sessions
 
@@ -562,6 +603,23 @@ servers do not inherit your environment (pass `Env`), and HTTP servers never
 get a redirect off their host. In sealed
 mode the host connects and bridges the tools into the box automatically.
 
+### Serving MCP
+
+`mcpserver` goes the other way: it serves an agent's tools to Claude Code,
+an IDE or any MCP client, over stdio or stateless Streamable HTTP.
+
+```go
+srv, _ := mcpserver.New(a, mcpserver.Config{Name: "research"})
+srv.ServeStdio(ctx, os.Stdin, os.Stdout)        // or http.Handle("/mcp", srv)
+```
+
+Every call goes through `Agent.CallTool`, so schema validation,
+authorization, hooks, approval and audit all apply. `Risky` tools are not
+served unless `AllowRisky` is set, and even then only `Config.Approve` can
+let them run. Over HTTP, requests with a foreign `Origin` are refused, and
+without `Auth` only loopback clients are accepted. To serve the agent
+itself, serve a tool made with `AsTool`.
+
 ## Multi-agent
 
 ```go
@@ -600,6 +658,39 @@ Swarm members get `handoff_to_<name>` tools. `Graph.AsTool` and
 `Swarm.AsTool` hand a whole composition to another agent as one tool, the
 way `Agent.AsTool` hands over one agent; the caller's model sees a sentence
 and never the nodes. Workflows are plain Go; there is no extra primitive.
+
+`multiagent.TeamTool` lets the model assemble a team itself, as a sequence
+or a swarm. The model writes only names, instructions and a choice of
+allowlisted tools; your factory builds every agent, and the team shares one
+token budget:
+
+```go
+team, _ := multiagent.TeamTool(multiagent.TeamConfig{
+    Tools: []kritrim.Tool{search, fetch}, // all a sub-agent can ever get
+    Factory: func(ctx context.Context, b multiagent.Build) (*kritrim.Agent, error) {
+        return kritrim.New(kritrim.Config{Model: model, Instructions: b.Spec.Instructions,
+            Tools: b.Tools, Hooks: b.Hooks, Limits: kritrim.Limits{Steps: 8}})
+    },
+    Tokens: 100_000,
+})
+```
+
+The team tool can never be on its own allowlist, so teams do not spawn
+teams.
+
+### Background tools
+
+```go
+jobs := kritrim.NewJobs(kritrim.JobsConfig{})
+defer jobs.Close()
+a, _ := kritrim.New(kritrim.Config{Model: model, Tools: jobs.Wrap(crawl, build)})
+```
+
+A wrapped tool keeps its name, schema and `Risky` mark, so its start goes
+through every check, then returns `{"job_id": ...}` at once. `job_status`,
+`job_wait` and `job_cancel` read it later, in this run or a later one on the
+same thread; other threads cannot see it. Jobs outlive the run that started
+them and stop at `Close`, at `JobsConfig.Timeout`, or on `job_cancel`.
 
 ## A2A
 
@@ -794,6 +885,8 @@ go run ./examples/multiagent
 go run ./examples/semantic-memory
 go run ./examples/cron
 go run ./examples/a2a-files
+go run ./examples/sse          # stream a run to a browser
+go run ./examples/mcp-server   # serve tools to Claude Code over MCP
 ```
 
 ## Test

@@ -1455,6 +1455,15 @@ a, err := kritrim.New(cfg)</code></pre></div>
       <li>In sealed mode the host connects and bridges the tools into the box automatically.</li>
     </ul>
 
+    <h2>3. Serve your tools over MCP</h2>
+    <p><code>mcpserver</code> serves an agent's tools to Claude Code, an IDE or any MCP client, over stdio or stateless Streamable HTTP. Every call goes through <code>Agent.CallTool</code>, so validation, authorization, hooks, approval and audit still apply.</p>
+    <pre><code class="language-go">srv, _ := mcpserver.New(a, mcpserver.Config{Name: "research"})
+srv.ServeStdio(ctx, os.Stdin, os.Stdout) // or http.Handle("/mcp", srv)</code></pre>
+    <ul>
+      <li><code>Risky</code> tools are held back unless <code>AllowRisky</code> is set, and then only <code>Config.Approve</code> can let them run.</li>
+      <li>Over HTTP, a foreign <code>Origin</code> is refused, and without <code>Auth</code> only loopback clients are accepted.</li>
+    </ul>
+
     <div class="next-steps"><b>Next steps</b>
       <ul>
         <li><a href="#tools">Tools</a> — typed tools alongside MCP.</li>

@@ -113,17 +113,14 @@ func (m *anthropicModel) do(ctx context.Context, req Request, stream bool, emit 
 	}
 	if !stream {
 		var raw struct {
-			Content []anBlock `json:"content"`
-			Usage   struct {
-				Input  int `json:"input_tokens"`
-				Output int `json:"output_tokens"`
-			} `json:"usage"`
-			StopReason string `json:"stop_reason"`
+			Content    []anBlock `json:"content"`
+			Usage      anUsage   `json:"usage"`
+			StopReason string    `json:"stop_reason"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 			return nil, err
 		}
-		out := &Response{Usage: Usage{In: raw.Usage.Input, Out: raw.Usage.Output}, Stop: stopReason(raw.StopReason)}
+		out := &Response{Usage: raw.Usage.usage(), Stop: stopReason(raw.StopReason)}
 		m.collect(out, raw.Content, nil, req)
 		return out, nil
 	}
@@ -241,9 +238,7 @@ func (m *anthropicModel) readSSE(ctx context.Context, r io.Reader, req Request, 
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
 			Message struct {
-				Usage struct {
-					Input int `json:"input_tokens"`
-				} `json:"usage"`
+				Usage anUsage `json:"usage"`
 			} `json:"message"`
 			ContentBlock anBlock `json:"content_block"`
 			Delta        struct {
@@ -254,10 +249,7 @@ func (m *anthropicModel) readSSE(ctx context.Context, r io.Reader, req Request, 
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
-			Usage struct {
-				Output int `json:"output_tokens"`
-				Input  int `json:"input_tokens"`
-			} `json:"usage"`
+			Usage anUsage `json:"usage"`
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
@@ -269,7 +261,7 @@ func (m *anthropicModel) readSSE(ctx context.Context, r io.Reader, req Request, 
 		case "error":
 			return nil, fmt.Errorf("kritrim: %s: %s", m.Name(), ev.Error.Message)
 		case "message_start":
-			out.Usage.In = ev.Message.Usage.Input
+			out.Usage = ev.Message.Usage.usage()
 		case "content_block_start":
 			b := &block{typ: ev.ContentBlock.Type, name: ev.ContentBlock.Name, id: ev.ContentBlock.ID}
 			blocks[ev.Index] = b
@@ -295,8 +287,9 @@ func (m *anthropicModel) readSSE(ctx context.Context, r io.Reader, req Request, 
 			if ev.Usage.Output > 0 {
 				out.Usage.Out = ev.Usage.Output
 			}
-			if ev.Usage.Input > 0 {
-				out.Usage.In = ev.Usage.Input
+			if ev.Usage.Input > 0 || ev.Usage.CacheRead > 0 || ev.Usage.CacheWrite > 0 {
+				u := ev.Usage.usage()
+				out.Usage.In, out.Usage.CacheRead, out.Usage.CacheWrite = u.In, u.CacheRead, u.CacheWrite
 			}
 		}
 	}
@@ -351,4 +344,17 @@ func schemaTool(req Request) string {
 		return req.SchemaName
 	}
 	return "output"
+}
+
+// anUsage is Anthropic's usage block. Its input_tokens leaves out the cached
+// prefix, so usage folds the cache counts back into In.
+type anUsage struct {
+	Input      int `json:"input_tokens"`
+	Output     int `json:"output_tokens"`
+	CacheRead  int `json:"cache_read_input_tokens"`
+	CacheWrite int `json:"cache_creation_input_tokens"`
+}
+
+func (u anUsage) usage() Usage {
+	return Usage{In: u.Input + u.CacheRead + u.CacheWrite, Out: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
 }

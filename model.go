@@ -29,7 +29,8 @@ type Request struct {
 	Schema      map[string]any
 	SchemaName  string
 	// Cache asks providers that support it to cache the system prompt and
-	// tools (Anthropic cache_control).
+	// tools (Anthropic cache_control, Bedrock Converse cachePoint). Cached
+	// token counts come back in Usage.CacheRead and Usage.CacheWrite.
 	Cache bool
 	// Reasoning asks the model to think before answering. Providers that
 	// do not support it ignore the field.

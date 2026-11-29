@@ -270,6 +270,25 @@ release targets build.
 Found and fixed on the way: a sealed box on Docker was killed when `New`
 returned, and Docker `Exec` dropped stdin.
 
+## v1.1 — parity pass 3 (in progress)
+
+A third comparison with Strands Agents, keeping the v1 API.
+
+- **Caching and cost:** Bedrock `cachePoint`; `Usage.CacheRead` /
+  `CacheWrite` on every provider; the `cost` package with `Budget`.
+- **Serving:** `StreamHandler` (SSE to a browser) and `mcpserver` (an
+  agent's tools over MCP, through `CallTool`).
+- **Long work:** `Jobs` for background tool calls.
+- **Dynamic teams:** `multiagent.TeamTool`, where the model composes agents
+  from a host factory and allowlist.
+
+**Gate:** cache-usage wire tests per provider and the Bedrock request body;
+cost math, version-suffix lookup and budget stop; SSE event framing, hidden
+error cause and disconnect cancellation; MCP interop with kritrim's own
+client, Risky opt-in, Origin and loopback guards, stdio cancellation, and
+`FuzzDecode`; jobs across runs, thread isolation, Max, cancel and Close;
+team allowlist, no recursion, limits and the shared token budget.
+
 ## After 1.0
 
 Additive work that keeps the v1 API: more provider guardrails as providers

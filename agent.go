@@ -52,7 +52,8 @@ type Config struct {
 	// sequentially so approvals stay ordered.
 	ToolConcurrency int
 	// PromptCache asks providers that support it to cache the system
-	// prompt and tools.
+	// prompt and tools: Anthropic cache_control, Bedrock cachePoint. Cached
+	// token counts come back in Usage.CacheRead and Usage.CacheWrite.
 	PromptCache bool
 	// Reasoning asks the model to think before answering. nil leaves the
 	// provider default.
@@ -317,6 +318,13 @@ func (a *Agent) AsTool(name, description string) Tool {
 		}
 		return res.Text, nil
 	})
+}
+
+// Tools returns the agent's tools: Config.Tools, any added by WithTools, and
+// those discovered from MCP servers. The slice is a copy; a Tool runs only
+// through the agent, by Run or CallTool, so every check still applies.
+func (a *Agent) Tools() []Tool {
+	return append([]Tool(nil), a.cfg.Tools...)
 }
 
 // Close releases the sandbox and the sealed box. Safe to call twice.
