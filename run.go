@@ -165,6 +165,9 @@ func (a *Agent) runContext(ctx context.Context, o runOptions, runID string, st *
 	ctx = context.WithValue(ctx, keyRoles, o.roles)
 	ctx = context.WithValue(ctx, keyEnv, a.env)
 	ctx = context.WithValue(ctx, keyState, st)
+	// A run nested under a CallTool (an AsTool sub-agent) is a real run of
+	// its own: only the outermost CallTool is one-shot.
+	ctx = context.WithValue(ctx, keyOneShot, false)
 	return ctx
 }
 

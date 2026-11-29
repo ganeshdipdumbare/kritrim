@@ -57,8 +57,10 @@ type Config struct {
 	// Auth authenticates an HTTP request and returns identity options
 	// (kritrim.User, kritrim.Roles) for its calls. When nil, HTTP accepts
 	// only loopback clients; behind a reverse proxy every client looks
-	// local, so set Auth there. Not used for stdio, whose client is the
-	// parent process.
+	// local, so set Auth there. Return a kritrim.User per caller: it is
+	// what keeps callers' background jobs apart, since stateless HTTP has
+	// no connection to scope them by. Not used for stdio, whose client is
+	// the parent process.
 	Auth func(r *http.Request) ([]kritrim.Option, error)
 	// AllowOrigins lists browser origins ("https://app.example.com") that
 	// may call over HTTP. A request with any other Origin header is refused,
@@ -458,8 +460,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Stateless HTTP has no connection to scope by: background jobs are
-	// scoped to this server and Auth's User, so authenticated callers never
-	// see each other's jobs. Without Auth, loopback clients share them.
+	// scoped to this server and Auth's User. Callers with distinct Users
+	// never see each other's jobs; callers without one (no Auth, or an Auth
+	// that returns no User) share them and their JobsConfig.Max.
 	writeJSON(w, http.StatusOK, s.handle(kritrim.JobScope(r.Context(), s.httpScope), m, opts))
 }
 

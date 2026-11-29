@@ -618,7 +618,9 @@ Every call goes through `Agent.CallTool`, so schema validation,
 authorization, hooks, approval and audit all apply. `Risky` tools are not
 served unless `AllowRisky` is set, and even then only `Config.Approve` can
 let them run. Over HTTP, requests with a foreign `Origin` are refused, and
-without `Auth` only loopback clients are accepted. To serve the agent
+without `Auth` only loopback clients are accepted. Have `Auth` return a
+`kritrim.User` per caller: over stateless HTTP it is what keeps callers'
+background jobs apart. To serve the agent
 itself, serve a tool made with `AsTool`.
 
 ## Multi-agent

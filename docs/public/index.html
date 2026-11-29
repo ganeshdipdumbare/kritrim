@@ -1521,7 +1521,7 @@ a, err := kritrim.New(cfg)</code></pre></div>
 srv.ServeStdio(ctx, os.Stdin, os.Stdout) // or http.Handle("/mcp", srv)</code></pre></div>
     <ul>
       <li><code>Risky</code> tools are held back unless <code>AllowRisky</code> is set, and then only <code>Config.Approve</code> can let them run.</li>
-      <li>Over HTTP, a foreign <code>Origin</code> is refused. Without <code>Auth</code> only loopback clients are accepted; behind a reverse proxy every client looks local, so set <code>Auth</code> there. Its <code>User</code> is applied last, so nothing overrides it.</li>
+      <li>Over HTTP, a foreign <code>Origin</code> is refused. Without <code>Auth</code> only loopback clients are accepted; behind a reverse proxy every client looks local, so set <code>Auth</code> there. Return a <code>kritrim.User</code> per caller: it is applied last, so nothing overrides it, and over stateless HTTP it is what keeps callers' background jobs apart.</li>
       <li>To offer the agent itself rather than its tools, serve a tool made with <code>AsTool</code>. Calls carry no thread, so sub-agents never share a conversation between clients.</li>
       <li>On stdio, calls run concurrently (<code>Concurrency</code>, default 8), <code>notifications/cancelled</code> cancels one, and when stdin closes, calls in flight get <code>Grace</code> (default 5s) to answer.</li>
     </ul>

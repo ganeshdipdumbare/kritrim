@@ -237,3 +237,24 @@ func TestJobsDirectCallNeedsScope(t *testing.T) {
 		t.Fatal("another scope read the job")
 	}
 }
+
+// A sub-agent reached through a bare CallTool is a run of its own, so its
+// background tools work there exactly as they do under Run.
+func TestJobsInsideSubAgentUnderCallTool(t *testing.T) {
+	quick := NewTool("quick", "q", func(ctx context.Context, in struct{}) (string, error) { return "ok", nil })
+	jobs := NewJobs(JobsConfig{})
+	defer jobs.Close()
+	var result *ToolResult
+	sub := newAgent(t, Config{
+		Model: Mock(TurnTool("quick", map[string]any{}), Turn{Text: "started"}),
+		Tools: jobs.Wrap(quick),
+		Hooks: Hooks{AfterTool: func(ctx context.Context, e *ToolEvent) { result = e.Result }},
+	})
+	front := newAgent(t, Config{Model: Mock(), Tools: []Tool{sub.AsTool("worker", "w")}})
+	if _, err := front.CallTool(context.Background(), "worker", map[string]any{"task": "go"}); err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.IsError || !strings.Contains(result.Content, "job_") {
+		t.Fatalf("background tool refused inside a nested run: %+v", result)
+	}
+}
