@@ -165,6 +165,9 @@ func (a *Agent) runContext(ctx context.Context, o runOptions, runID string, st *
 	ctx = context.WithValue(ctx, keyRoles, o.roles)
 	ctx = context.WithValue(ctx, keyEnv, a.env)
 	ctx = context.WithValue(ctx, keyState, st)
+	// A run nested under a CallTool (an AsTool sub-agent) is a real run of
+	// its own: only the outermost CallTool is one-shot.
+	ctx = context.WithValue(ctx, keyOneShot, false)
 	return ctx
 }
 
@@ -640,6 +643,9 @@ func (a *Agent) modelStream(ctx context.Context, o runOptions, req *Request, emi
 				}
 			})
 			if err == nil {
+				if resp != nil && resp.Model == "" {
+					resp.Model = modelName(m)
+				}
 				return resp, nil
 			}
 			if ctx.Err() != nil || emitted || !a.cfg.Retry.retryable(err) {
@@ -665,6 +671,9 @@ func (a *Agent) modelGenerate(ctx context.Context, o runOptions, req *Request) (
 		for attempt := 0; ; attempt++ {
 			resp, err := m.Generate(ctx, *req)
 			if err == nil {
+				if resp != nil && resp.Model == "" {
+					resp.Model = modelName(m)
+				}
 				return resp, nil
 			}
 			if ctx.Err() != nil || !a.cfg.Retry.retryable(err) {

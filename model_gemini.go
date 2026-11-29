@@ -184,6 +184,7 @@ type gemResponse struct {
 	UsageMetadata struct {
 		Prompt int `json:"promptTokenCount"`
 		Out    int `json:"candidatesTokenCount"`
+		Cached int `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -192,6 +193,7 @@ func (m *geminiModel) parse(chunks []gemResponse, req Request, _ func(Delta)) (*
 	for _, c := range chunks {
 		out.Usage.In = c.UsageMetadata.Prompt
 		out.Usage.Out = c.UsageMetadata.Out
+		out.Usage.CacheRead = c.UsageMetadata.Cached
 		for _, cand := range c.Candidates {
 			for _, p := range cand.Content.Parts {
 				if p.Text != "" {

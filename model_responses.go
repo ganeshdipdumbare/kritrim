@@ -98,8 +98,11 @@ type rResponse struct {
 	} `json:"output"`
 	Status string `json:"status"`
 	Usage  struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
+		InputTokens        int `json:"input_tokens"`
+		OutputTokens       int `json:"output_tokens"`
+		InputTokensDetails struct {
+			Cached int `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
 	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
@@ -250,7 +253,7 @@ func (m *responsesModel) parse(raw rResponse) (*Response, error) {
 	if raw.Error != nil {
 		return nil, fmt.Errorf("kritrim: %s: %s", m.Name(), raw.Error.Message)
 	}
-	out := &Response{Usage: Usage{In: raw.Usage.InputTokens, Out: raw.Usage.OutputTokens}, Stop: StopDone}
+	out := &Response{Usage: Usage{In: raw.Usage.InputTokens, Out: raw.Usage.OutputTokens, CacheRead: raw.Usage.InputTokensDetails.Cached}, Stop: StopDone}
 	for _, item := range raw.Output {
 		switch item.Type {
 		case "message":

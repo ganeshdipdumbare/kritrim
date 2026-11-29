@@ -40,11 +40,21 @@ type peer struct {
 }
 
 func newPeer(r io.Reader, w io.Writer) *peer {
-	p := &peer{enc: json.NewEncoder(w), pending: map[int64]chan wire{},
-		handlers: map[string]handlerFunc{}, closed: make(chan struct{})}
+	p := newIdlePeer(w)
 	go p.readLoop(r)
 	return p
 }
+
+// newIdlePeer returns a peer that reads nothing until start. Register the
+// handlers first, so a request that arrives at once cannot find its method
+// missing.
+func newIdlePeer(w io.Writer) *peer {
+	return &peer{enc: json.NewEncoder(w), pending: map[int64]chan wire{},
+		handlers: map[string]handlerFunc{}, closed: make(chan struct{})}
+}
+
+// start begins reading r. Call it once, after the handlers are registered.
+func (p *peer) start(r io.Reader) { go p.readLoop(r) }
 
 func (p *peer) handle(method string, fn handlerFunc) {
 	p.hmu.Lock()

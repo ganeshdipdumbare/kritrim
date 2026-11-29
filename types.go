@@ -51,10 +51,18 @@ type ToolResult struct {
 type Usage struct {
 	In  int `json:"in"`
 	Out int `json:"out"`
+	// CacheRead and CacheWrite are the parts of In that the provider read
+	// from, or wrote to, its prompt cache. They are already counted in In,
+	// whatever the provider's own convention, so In alone is what a token
+	// budget sees and In-CacheRead-CacheWrite is the uncached remainder.
+	CacheRead  int `json:"cache_read,omitempty"`
+	CacheWrite int `json:"cache_write,omitempty"`
 }
 
 // Add returns u + o.
-func (u Usage) Add(o Usage) Usage { return Usage{In: u.In + o.In, Out: u.Out + o.Out} }
+func (u Usage) Add(o Usage) Usage {
+	return Usage{In: u.In + o.In, Out: u.Out + o.Out, CacheRead: u.CacheRead + o.CacheRead, CacheWrite: u.CacheWrite + o.CacheWrite}
+}
 
 // Total is the tokens counted against a budget.
 func (u Usage) Total() int { return u.In + u.Out }

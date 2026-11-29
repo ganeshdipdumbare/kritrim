@@ -173,15 +173,18 @@ func (m *openaiModel) Stream(ctx context.Context, req Request, emit func(Delta))
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				PromptTokensDetails struct {
+					Cached int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
 		if chunk.Usage != nil {
-			out.Usage = Usage{In: chunk.Usage.PromptTokens, Out: chunk.Usage.CompletionTokens}
+			out.Usage = Usage{In: chunk.Usage.PromptTokens, Out: chunk.Usage.CompletionTokens, CacheRead: chunk.Usage.PromptTokensDetails.Cached}
 		}
 		if len(chunk.Choices) == 0 {
 			continue

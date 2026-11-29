@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kritrim SSE</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  form { display: flex; gap: .5rem; }
+  input { flex: 1; padding: .5rem; font: inherit; }
+  #out { white-space: pre-wrap; margin-top: 1rem; min-height: 3rem; }
+  #log { color: #666; font-size: .85rem; }
+</style>
+<h1>kritrim stream</h1>
+<form id="f"><input id="p" placeholder="Ask something" autofocus><button>Send</button></form>
+<div id="out"></div>
+<div id="log"></div>
+<script>
+// POST + fetch streaming instead of EventSource, so the prompt stays out of the URL.
+// Each run has an AbortController: a new submit or the timeout aborts it, and the
+// server cancels the run when the connection drops.
+let current = null;
+document.getElementById('f').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const out = document.getElementById('out'), log = document.getElementById('log');
+  out.textContent = ''; log.textContent = '';
+  if (current) current.abort();
+  const ctl = current = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 120000);
+  let resp;
+  try {
+    resp = await fetch('/run', { method: 'POST', body: document.getElementById('p').value, signal: ctl.signal });
+  } catch (e) { clearTimeout(timer); log.textContent = e.name === 'AbortError' ? 'aborted' : String(e); return; }
+  if (!resp.ok) { clearTimeout(timer); log.textContent = await resp.text(); return; }
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    let chunk;
+    try { chunk = await reader.read(); } catch (e) { log.textContent += 'aborted'; break; }
+    const { value, done } = chunk;
+    if (done) break;
+    buf += value;
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const frame = buf.slice(0, i); buf = buf.slice(i + 2);
+      const data = frame.split('\n').find(l => l.startsWith('data: '));
+      if (!data) continue;
+      const e = JSON.parse(data.slice(6));
+      if (e.type === 'text') out.textContent += e.text;
+      else log.textContent += e.type + ' ';
+    }
+  }
+  clearTimeout(timer);
+  if (current === ctl) current = null;
+};
+</script>

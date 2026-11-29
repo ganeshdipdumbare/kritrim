@@ -7,8 +7,8 @@ exactly what that promises.
 
 Every exported identifier in these packages:
 
-`kritrim`, `a2a`, `authz`, `evals`, `guard`, `memory`, `multiagent`, `plugin`,
-`skills`, `trace`, `trigger`, `sandbox/sandboxtest`, `sandbox/ssh`,
+`kritrim`, `a2a`, `authz`, `cost`, `evals`, `guard`, `mcpserver`, `memory`,
+`multiagent`, `plugin`, `skills`, `trace`, `trigger`, `sandbox/sandboxtest`, `sandbox/ssh`,
 `sandbox/e2b`, `sandbox/daytona`, `sandbox/microsandbox`,
 `sandbox/tensorlake`, `sandbox/firecracker`.
 

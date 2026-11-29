@@ -103,6 +103,9 @@ func Risky(t Tool) Tool {
 	return t
 }
 
+// IsRisky reports whether t was marked with Risky.
+func (t Tool) IsRisky() bool { return t.risky() }
+
 func copyMeta(m map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range m {

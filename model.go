@@ -29,7 +29,8 @@ type Request struct {
 	Schema      map[string]any
 	SchemaName  string
 	// Cache asks providers that support it to cache the system prompt and
-	// tools (Anthropic cache_control).
+	// tools (Anthropic cache_control, Bedrock Converse cachePoint). Cached
+	// token counts come back in Usage.CacheRead and Usage.CacheWrite.
 	Cache bool
 	// Reasoning asks the model to think before answering. Providers that
 	// do not support it ignore the field.
@@ -52,6 +53,10 @@ type Response struct {
 	ToolCalls    []ToolCall
 	Usage        Usage
 	Stop         string // stop | tool_calls | length
+	// Model is the model that answered. The loop fills it in when the
+	// provider leaves it empty, so after a fallback it names the fallback,
+	// not Request.Model.
+	Model string
 }
 
 // ModelConfig configures a provider. The zero value reads the provider's

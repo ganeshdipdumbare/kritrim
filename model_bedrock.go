@@ -78,6 +78,7 @@ func (m *bedrockModel) Stream(ctx context.Context, req Request, emit func(Delta)
 
 type brContent struct {
 	Text       string        `json:"text,omitempty"`
+	CachePoint *brCachePoint `json:"cachePoint,omitempty"`
 	ToolUse    *brToolUse    `json:"toolUse,omitempty"`
 	ToolResult *brToolResult `json:"toolResult,omitempty"`
 }
@@ -106,8 +107,16 @@ type brToolSpec struct {
 		InputSchema struct {
 			JSON map[string]any `json:"json"`
 		} `json:"inputSchema"`
-	} `json:"toolSpec"`
+	} `json:"toolSpec,omitzero"`
+	CachePoint *brCachePoint `json:"cachePoint,omitempty"`
 }
+
+// brCachePoint marks the end of a cacheable prefix in a Converse request.
+type brCachePoint struct {
+	Type string `json:"type"`
+}
+
+var brCache = &brCachePoint{Type: "default"}
 
 type brRequest struct {
 	Messages        []brMessage `json:"messages"`
@@ -138,6 +147,8 @@ type brResponse struct {
 	Usage      struct {
 		InputTokens  int `json:"inputTokens"`
 		OutputTokens int `json:"outputTokens"`
+		CacheRead    int `json:"cacheReadInputTokens"`
+		CacheWrite   int `json:"cacheWriteInputTokens"`
 	} `json:"usage"`
 }
 
@@ -145,6 +156,9 @@ func (m *bedrockModel) request(req Request) brRequest {
 	out := brRequest{}
 	if req.System != "" {
 		out.System = []brContent{{Text: req.System}}
+		if req.Cache && bedrockCaches(m.name) {
+			out.System = append(out.System, brContent{CachePoint: brCache})
+		}
 	}
 	for _, msg := range req.Messages {
 		out.Messages = appendBR(out.Messages, msg)
@@ -194,6 +208,9 @@ func (m *bedrockModel) request(req Request) brRequest {
 			tc.Tools = append(tc.Tools, spec)
 			tc.ToolChoice = map[string]any{"tool": map[string]any{"name": name}}
 		}
+		if req.Cache && bedrockCaches(m.name) {
+			tc.Tools = append(tc.Tools, brToolSpec{CachePoint: brCache})
+		}
 		out.ToolConfig = tc
 	}
 	if g := m.cfg.Guardrail; g != nil {
@@ -233,7 +250,9 @@ func appendBR(msgs []brMessage, msg Message) []brMessage {
 }
 
 func (m *bedrockModel) parse(raw brResponse, req Request) *Response {
-	out := &Response{Usage: Usage{In: raw.Usage.InputTokens, Out: raw.Usage.OutputTokens}}
+	// Like Anthropic, Converse counts the cached prefix outside inputTokens.
+	u := raw.Usage
+	out := &Response{Usage: Usage{In: u.InputTokens + u.CacheRead + u.CacheWrite, Out: u.OutputTokens, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}}
 	for _, b := range raw.Output.Message.Content {
 		switch {
 		case b.ToolUse != nil:
@@ -263,4 +282,24 @@ func (m *bedrockModel) parse(raw brResponse, req Request) *Response {
 // environment.
 func awsCredentials(c ModelConfig) awssig.Credentials {
 	return awssig.Credentials{Region: c.Region, AccessKey: c.AccessKey, SecretKey: c.SecretKey, SessionToken: c.SessionToken}.FromEnv()
+}
+
+// bedrockCaches reports whether a Bedrock model accepts cachePoint blocks.
+// Converse rejects them on other models, so PromptCache is a no-op there, as
+// it always was. Supported: Amazon Nova, and Claude from 3.5 Haiku and 3.7
+// Sonnet on; Claude 2, Instant, 3 and 3.5 Sonnet are not.
+func bedrockCaches(model string) bool {
+	m := strings.ToLower(model)
+	if strings.Contains(m, "amazon.nova") {
+		return true
+	}
+	if !strings.Contains(m, "anthropic.claude") {
+		return false
+	}
+	for _, old := range []string{"claude-v2", "claude-instant", "claude-3-sonnet", "claude-3-haiku", "claude-3-opus", "claude-3-5-sonnet"} {
+		if strings.Contains(m, old) {
+			return false
+		}
+	}
+	return true
 }

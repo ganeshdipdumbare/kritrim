@@ -41,6 +41,7 @@ jobs:
           go test -run='^$' -fuzz=FuzzValue -fuzztime=30s ./internal/jsonschema
           go test -run='^$' -fuzz=FuzzPublic -fuzztime=30s ./internal/netguard
           go test -run='^$' -fuzz=FuzzCron -fuzztime=30s ./trigger
+          go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s ./mcpserver
 
   api:
     runs-on: ubuntu-latest

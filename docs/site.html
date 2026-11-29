@@ -37,7 +37,7 @@
 <body data-page="introduction">
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="banner"><a href="#status">kritrim v1.0 is stable: cloud and microVM sandboxes, guardrails, semantic memory and the evals CLI <b>See what's new →</b></a></div>
+<div class="banner"><a href="#status">kritrim v1.1: an MCP server, background tools, cost budgets, browser streaming and model-built teams <b>See what's new →</b></a></div>
 
 <header class="topbar">
   <div class="in">
@@ -724,6 +724,32 @@ hooks, err := guard.Bedrock(guard.BedrockConfig{ID: "gr-123", Version: "1", Tool
 	Fallback: []kritrim.Model{kritrim.OpenAI("gpt-4.1")},
 	Retry:    &amp;kritrim.Retry{Max: 3},
 })</code></pre></div>
+    <p>After a fallback, <code>Response.Model</code> names the model that actually answered.</p>
+
+    <h2>6. Cache the prompt prefix</h2>
+    <p>Set <code>PromptCache</code> to mark the system prompt and tools as a reusable prefix. On Anthropic it becomes <code>cache_control</code>; on Bedrock Converse it becomes <code>cachePoint</code> blocks, sent only to models that accept them (Amazon Nova; Claude 3.5 Haiku, 3.7 Sonnet and later), so on any other Bedrock model the flag does nothing. OpenAI and Gemini cache on their own.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">a, err := kritrim.New(kritrim.Config{Model: model, PromptCache: true})
+res, _ := a.Run(ctx, "hello")
+fmt.Println(res.Usage.In, res.Usage.CacheRead, res.Usage.CacheWrite)</code></pre></div>
+    <p><code>Usage.CacheRead</code> and <code>Usage.CacheWrite</code> are the parts of <code>Usage.In</code> the provider read from or wrote to its cache. They are already inside <code>In</code> on every provider, so <code>In</code> is always the whole prompt and is what <code>Limits.Tokens</code> counts.</p>
+
+    <h2>7. Estimate cost and cap spending</h2>
+    <p>The <code>cost</code> package turns usage into money from a price table you supply. kritrim ships no prices, because they change more often than releases do. Prices are per million tokens, in any currency you like; the numbers below are only an illustration.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">prices := cost.Table{
+	"claude-sonnet-4-5": {In: 3, Out: 15, CacheRead: 0.30, CacheWrite: 3.75},
+}
+spent, ok := cost.Of(prices, a.Model(), res.Usage) // ok is false for an unpriced model
+
+capped, err := kritrim.New(kritrim.Config{
+	Model: model,
+	Hooks: cost.Budget(prices, 0.50), // end the run once it has spent more than 0.50
+})</code></pre></div>
+    <ul>
+      <li>A key also matches the same model with a date or <code>:</code>/<code>@</code> version suffix, so <code>claude-sonnet-4-5</code> prices <code>claude-sonnet-4-5-20250929</code>. It never matches a different model that shares a prefix: <code>gpt-5</code> does not price <code>gpt-5-mini</code>.</li>
+      <li><code>Budget</code> checks after each model call and ends the run with <code>StopHook</code>; the call that crossed the line is already paid for, and its tool calls do not run.</li>
+      <li>It prices the model that answered, fallbacks included. A model missing from the table ends the run, since its cost cannot be bounded.</li>
+      <li>The budget is per run. A resumed thread or an <code>AsTool</code> sub-agent starts its own count.</li>
+    </ul>
 
     <h2>Capability matrix</h2>
     <div class="table"><table>
@@ -733,7 +759,8 @@ hooks, err := guard.Bedrock(guard.BedrockConfig{ID: "gr-123", Version: "1", Tool
         <tr><td>Tool calls</td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
         <tr><td>Structured output</td><td>native / JSON mode</td><td>forced tool</td><td>response schema</td><td>forced tool</td></tr>
         <tr><td>Images</td><td>yes</td><td>yes</td><td>yes</td><td>text</td></tr>
-        <tr><td>Prompt cache</td><td>automatic</td><td><code>PromptCache</code></td><td>—</td><td>—</td></tr>
+        <tr><td>Prompt cache</td><td>automatic</td><td><code>PromptCache</code></td><td>automatic</td><td><code>PromptCache</code> (Nova, newer Claude)</td></tr>
+        <tr><td>Cached-token usage</td><td>read</td><td>read, write</td><td>read</td><td>read, write</td></tr>
       </tbody>
     </table></div>
 
@@ -839,6 +866,22 @@ kritrim.AskUser()</code></pre></div>
 	Approve: approve,
 })</code></pre></div>
 
+    <h2>8. Run slow tools in the background</h2>
+    <p>Some tools take minutes: a crawl, a build, a long query. Wrap them with a <code>Jobs</code> set and the model gets a <code>job_id</code> back at once, keeps working, and collects the result later, in the same run or a later one on the same thread.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">jobs := kritrim.NewJobs(kritrim.JobsConfig{})
+defer jobs.Close() // cancels anything still running
+
+a, err := kritrim.New(kritrim.Config{
+	Model: model,
+	Tools: jobs.Wrap(crawl, build), // also adds job_status, job_wait, job_cancel
+})</code></pre></div>
+    <ul>
+      <li>A wrapped tool keeps its name, schema and <code>Risky</code> mark. The call that starts a job goes through validation, authorization, hooks and approval like any other.</li>
+      <li>A job belongs to its thread and user. With no thread it belongs to its <code>JobScope</code> (set with <code>kritrim.JobScope(ctx, key)</code>; <code>mcpserver</code> sets one per stdio connection, but only one per server over HTTP, where callers are kept apart solely by the <code>User</code> their <code>Auth</code> returns), then to its user, then to its run. A direct <code>CallTool</code> with none of these is refused, because nothing could ever read its result back.</li>
+      <li>Jobs outlive the run that started them. They stop at <code>Jobs.Close</code>, at <code>JobsConfig.Timeout</code> (default 30 minutes), or on <code>job_cancel</code>. <code>JobsConfig.Max</code> (default 8) caps running jobs per scope.</li>
+      <li>Jobs live in memory: they do not survive a restart. Call <code>Wrap</code> once per agent, since the three job tools share their names.</li>
+    </ul>
+
     <div class="next-steps"><b>Next steps</b>
       <ul>
         <li><a href="#approvals">Approvals</a> — gate risky tools before they run.</li>
@@ -910,6 +953,23 @@ kritrim.AskUser()</code></pre></div>
 		fmt.Print(e.Text)
 	}
 }))</code></pre></div>
+
+    <h2>5. Stream to a browser</h2>
+    <p><code>StreamHandler</code> serves one run per HTTP request as Server-Sent Events. Each event is a frame of <code>event: &lt;type&gt;</code> and <code>data: &lt;Event as JSON&gt;</code>, flushed as soon as it happens, and the run is cancelled when the client goes away.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">http.Handle("POST /run", kritrim.StreamHandler(a, func(r *http.Request) (string, []kritrim.Option, error) {
+	user, err := authenticate(r) // yours; an error with StatusCode() sets the status, else 400
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, _ := io.ReadAll(io.LimitReader(r.Body, 8&lt;&lt;10))
+	return string(prompt), []kritrim.Option{kritrim.Thread(user.ID), kritrim.User(user.ID)}, nil
+}))</code></pre></div>
+    <ul>
+      <li>Your function owns authentication and maps the caller to a thread and user. kritrim reads nothing from the request itself, so a prompt never has to travel in a URL; use a POST body and read it with <code>fetch</code>.</li>
+      <li>A failed run ends with a fixed <code>error</code> event. The cause stays on the server, because provider errors can echo request details.</li>
+      <li>Every event reaches the client, tool calls and results included. Wrap any tool whose output that caller must not see.</li>
+    </ul>
+    <p><code>go run ./examples/sse</code> serves a small page that streams a run with <code>fetch</code> and aborts it on a new submit or a timeout.</p>
 
     <div class="next-steps"><b>Next steps</b>
       <ul>
@@ -1455,6 +1515,20 @@ a, err := kritrim.New(cfg)</code></pre></div>
       <li>In sealed mode the host connects and bridges the tools into the box automatically.</li>
     </ul>
 
+    <h2>3. Serve your tools over MCP</h2>
+    <p><code>mcpserver</code> serves an agent's tools to Claude Code, an IDE or any MCP client, over stdio or stateless Streamable HTTP. Every call goes through <code>Agent.CallTool</code>, so validation, authorization, hooks, approval and audit still apply.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">srv, err := mcpserver.New(a, mcpserver.Config{Name: "research"})
+srv.ServeStdio(ctx, os.Stdin, os.Stdout) // or http.Handle("/mcp", srv)</code></pre></div>
+    <ul>
+      <li><code>Risky</code> tools are held back unless <code>AllowRisky</code> is set, and then only <code>Config.Approve</code> can let them run.</li>
+      <li>Over HTTP, a foreign <code>Origin</code> is refused. Without <code>Auth</code> only loopback clients are accepted; behind a reverse proxy every client looks local, so set <code>Auth</code> there. Return a <code>kritrim.User</code> per caller: it is applied last, so nothing overrides it, and over stateless HTTP it is what keeps callers' background jobs apart.</li>
+      <li>To offer the agent itself rather than its tools, serve a tool made with <code>AsTool</code>. Calls carry no thread, so sub-agents never share a conversation between clients.</li>
+      <li>On stdio, calls run concurrently (<code>Concurrency</code>, default 8), <code>notifications/cancelled</code> cancels one, and when stdin closes, calls in flight get <code>Grace</code> (default 5s) to answer.</li>
+    </ul>
+    <p>To register the example with Claude Code, build it and add it:</p>
+    <div class="code" data-title="shell"><pre><code>go build -o /tmp/kritrim-mcp ./examples/mcp-server
+claude mcp add kritrim-math /tmp/kritrim-mcp</code></pre></div>
+
     <div class="next-steps"><b>Next steps</b>
       <ul>
         <li><a href="#tools">Tools</a> — typed tools alongside MCP.</li>
@@ -1582,6 +1656,28 @@ router, _ := multiagent.Router(classify, map[string]multiagent.Node{
 	"tech":    remote.Node(), // an A2A agent
 })</code></pre></div>
     <p>Anything else is plain Go; there is no extra workflow primitive.</p>
+
+    <h2>6. Let the model assemble a team</h2>
+    <p><code>TeamTool</code> gives the model a tool that builds agents at run time and runs them, either as a <code>sequence</code> (each one gets the previous answer) or a <code>swarm</code> (they hand the task to each other). The model writes only names, instructions and a choice of tools from your allowlist. Your factory builds every agent, so models, keys, limits and approval stay yours.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">team, err := multiagent.TeamTool(multiagent.TeamConfig{
+	Tools: []kritrim.Tool{search, fetch}, // everything a sub-agent can ever get
+	Factory: func(ctx context.Context, b multiagent.Build) (*kritrim.Agent, error) {
+		return kritrim.New(kritrim.Config{
+			Model:        model,
+			Instructions: b.Spec.Instructions,
+			Tools:        b.Tools,
+			Hooks:        b.Hooks, // enforces the team's shared token budget
+			Limits:       kritrim.Limits{Steps: 8},
+		})
+	},
+	Tokens: 100_000, // across every agent in one team run
+})
+lead, err := kritrim.New(kritrim.Config{Model: model, Tools: []kritrim.Tool{team}})</code></pre></div>
+    <ul>
+      <li>The team tool can never be on its own allowlist, so a team cannot build teams.</li>
+      <li><code>MaxAgents</code> (default 5) and <code>MaxSteps</code> (default 10) bound the shape of a team; <code>Tokens</code> (default 200,000) bounds what it spends, as long as the factory installs <code>Build.Hooks</code>.</li>
+      <li>A member that pauses for approval fails the tool call with a message the lead agent can pass on to the user.</li>
+    </ul>
 
     <div class="next-steps"><b>Next steps</b>
       <ul>
@@ -1850,6 +1946,7 @@ if err := kritrim.VerifyAudit(".agent/audit.jsonl", kritrim.AuditKey(key)); err 
       <tbody>
         <tr><td><code>kritrim.model.calls</code></td><td>model, stop</td></tr>
         <tr><td><code>kritrim.model.tokens</code></td><td>model, kind=input/output</td></tr>
+        <tr><td><code>kritrim.model.cache_tokens</code></td><td>model, kind=read/write — already part of input, so summing <code>kritrim.model.tokens</code> stays the true total</td></tr>
         <tr><td><code>kritrim.model.duration_ms</code></td><td>—</td></tr>
         <tr><td><code>kritrim.tool.calls</code></td><td>tool, error</td></tr>
         <tr><td><code>kritrim.tool.duration_ms</code></td><td>—</td></tr>
@@ -1932,9 +2029,11 @@ if err := kritrim.VerifyAudit(".agent/audit.jsonl", kritrim.AuditKey(key)); err 
       <tbody>
         <tr><td><code>.../a2a</code></td><td>A2A client, server, tasks, push, OAuth, file parts, graph nodes</td></tr>
         <tr><td><code>.../authz</code></td><td>Cedar-style tool authorization per caller and argument</td></tr>
+        <tr><td><code>.../cost</code></td><td>price tables, cost estimates and a spending-limit hook</td></tr>
         <tr><td><code>.../evals</code></td><td>experiments, evaluators, criteria, chaos, detectors, red team, simulation</td></tr>
         <tr><td><code>.../mcp</code> (core config)</td><td>stdio and Streamable HTTP MCP</td></tr>
-        <tr><td><code>.../multiagent</code></td><td>graph, swarm, Sequence and Router presets, each usable as a tool</td></tr>
+        <tr><td><code>.../mcpserver</code></td><td>serve an agent's tools over MCP, stdio or Streamable HTTP</td></tr>
+        <tr><td><code>.../multiagent</code></td><td>graph, swarm, Sequence and Router presets, each usable as a tool; <code>TeamTool</code> for teams the model assembles</td></tr>
         <tr><td><code>.../trigger</code></td><td>cron and interval schedules, signed webhooks, shared dedupe stores</td></tr>
         <tr><td><code>.../memory</code>, <code>.../skills</code>, <code>.../plugin</code></td><td>lexical and semantic memory, skills, inject/steer/offload, goal loop</td></tr>
         <tr><td><code>.../guard</code>, <code>.../trace</code></td><td>PII, prompt policy and Bedrock guardrails; JSON/OTLP/OTel</td></tr>
@@ -1956,7 +2055,7 @@ if err := kritrim.VerifyAudit(".agent/audit.jsonl", kritrim.AuditKey(key)); err 
 
     <section id="status" class="page">
     <h1>Status and roadmap</h1>
-    <p class="lede">v1.0 is stable. This page lists what shipped and what is deliberately out of scope. For the full release plan with gates, see <a href="https://github.com/ganeshdipdumbare/kritrim/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a>.</p>
+    <p class="lede">v1.1 is the current release, and the v1 API is stable. This page lists what shipped and what is deliberately out of scope. For the full release plan with gates, see <a href="https://github.com/ganeshdipdumbare/kritrim/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a>.</p>
 
     <h2>Shipped surface</h2>
     <p>Columns: product area and its status in the v1 line.</p>
@@ -1979,6 +2078,8 @@ if err := kritrim.VerifyAudit(".agent/audit.jsonl", kritrim.AuditKey(key)); err 
         <tr><td>Hooks that retry, swap and end; cron schedules; shared dedupe stores</td><td>shipped in v1.0</td></tr>
         <tr><td>Evals CLI generate/run/traces, recorded-trace scoring</td><td>shipped in v1.0</td></tr>
         <tr><td>Stable API, signed releases, migration guide, benchmarks</td><td>shipped in v1.0</td></tr>
+        <tr><td>Prompt-cache usage on every provider, Bedrock cache points, cost estimates and budgets</td><td>shipped in v1.1</td></tr>
+        <tr><td>MCP server, browser streaming (SSE), background tools, model-built teams</td><td>shipped in v1.1</td></tr>
         <tr><td>Voice/bidi, workflow primitive, deploy guides, declarative config</td><td>out of scope</td></tr>
       </tbody>
     </table></div>
