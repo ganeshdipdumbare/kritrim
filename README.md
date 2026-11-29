@@ -384,11 +384,11 @@ Hooks: kritrim.Hooks{
 
 `Retry` is capped by `Retry.Max`; a swapped call goes through approval,
 argument validation and `BeforeTool` again, so a swap cannot skip a check.
-Combine hook sets with `kritrim.Chain`; they run in order, so list guards
-before observers:
+Combine hook sets with `kritrim.Chain`; they run in order, so list hooks that add
+text before guards that redact it, and guards before observers:
 
 ```go
-Hooks: kritrim.Chain(guard.PII("email"), memory.Inject(store, 5), trace.OTel(otelCfg)),
+Hooks: kritrim.Chain(memory.Inject(store, 5), guard.PII("email"), trace.OTel(otelCfg)),
 ```
 
 `Context` trims old messages and optionally summarizes dropped history.

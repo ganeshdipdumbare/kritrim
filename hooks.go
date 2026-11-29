@@ -187,12 +187,14 @@ func (r *Retry) wait(attempt int) {
 
 // Chain combines hooks into one value for Config.Hooks, e.g.
 //
-//	Hooks: kritrim.Chain(guard.PII("email"), memory.Inject(store, 5), trace.OTel(cfg))
+//	Hooks: kritrim.Chain(memory.Inject(store, 5), guard.PII("email"), trace.OTel(cfg))
 //
 // Every hook runs in the order given, for Before and After alike, and each
 // sees the changes made by the ones before it. A Before hook that returns
 // an error (or a BeforeTool hook that sets Deny) stops the chain. List
-// guards that redact or deny first, so observers see the guarded values.
+// hooks that add text (memory.Inject, plugin.Inject, plugin.Steer) before
+// guards that redact it, and guards before observers, so observers see
+// the guarded values.
 func Chain(hooks ...Hooks) Hooks {
 	var out Hooks
 	for _, h := range hooks {
