@@ -210,3 +210,30 @@ func TestJobsAnonymousRunsIsolated(t *testing.T) {
 		t.Fatal("anonymous caller reached another run's job")
 	}
 }
+
+func TestJobsDirectCallNeedsScope(t *testing.T) {
+	tool := NewTool("quick", "q", func(ctx context.Context, in struct{}) (string, error) { return "ok", nil })
+	jobs := NewJobs(JobsConfig{})
+	defer jobs.Close()
+	a := newAgent(t, Config{Model: Mock(), Tools: jobs.Wrap(tool)})
+	// No thread, user or scope: the job could never be read back, so refuse.
+	if _, err := a.CallTool(context.Background(), "quick", map[string]any{}); err == nil {
+		t.Fatal("unreachable job started")
+	}
+	// A JobScope makes it reachable, per user.
+	ctx := JobScope(context.Background(), "conn-1")
+	out, err := a.CallTool(ctx, "quick", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := jobField(t, out, "job_id")
+	if w, err := a.CallTool(ctx, "job_wait", map[string]any{"job_id": id}); err != nil || jobField(t, w, "result") != "ok" {
+		t.Fatalf("%q %v", w, err)
+	}
+	if _, err := a.CallTool(ctx, "job_status", map[string]any{"job_id": id}, User("someone-else")); err == nil {
+		t.Fatal("another user in the same scope read the job")
+	}
+	if _, err := a.CallTool(JobScope(context.Background(), "conn-2"), "job_status", map[string]any{"job_id": id}); err == nil {
+		t.Fatal("another scope read the job")
+	}
+}

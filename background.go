@@ -33,10 +33,11 @@ type JobsConfig struct {
 // A wrapped tool keeps its name, schema and Risky mark, so argument
 // validation, authorization, hooks and approval apply to the call that
 // starts the job, which returns {"job_id": ...} at once. Wrap also adds
-// job_status, job_wait and job_cancel. A job is visible only to the thread
-// and user that started it; with no thread, to that user; with neither, to
-// that one run (mcpserver gives each stdio connection its own thread). The
-// running-job cap, JobsConfig.Max, is per scope too. A job is not stopped
+// job_status, job_wait and job_cancel. A job is visible only to the scope
+// that started it: its thread and user, else its JobScope and user, else its
+// user, else its run (see JobScope; mcpserver sets one per connection). A
+// direct CallTool with none of these is refused. The running-job cap,
+// JobsConfig.Max, is per scope too. A job is not stopped
 // when that run ends: Close, the job's Timeout or job_cancel stops it. Jobs
 // live in this process; they do not survive a restart.
 type Jobs struct {
@@ -79,18 +80,33 @@ func NewJobs(cfg JobsConfig) *Jobs {
 // Close cancels every running job. Safe to call twice.
 func (j *Jobs) Close() { j.cancel() }
 
-// jobScope keys a job to whoever may see it: the thread and user; with no
-// thread, a named user; with neither, the run alone, so anonymous runs never
-// share a quota or see each other's jobs. (A thread-less, user-less CallTool
-// is its own run, so its jobs cannot be read back: give it a Thread or User.)
-func jobScope(ctx context.Context) string {
+// JobScope returns ctx with a key that scopes background jobs for calls that
+// have no Thread. It affects job visibility and the JobsConfig.Max count
+// only, never sessions, so it is safe to set where a Thread would make
+// callers share a conversation. mcpserver sets one per stdio connection.
+func JobScope(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, keyJobScope, key)
+}
+
+// jobScope keys a job to whoever may see it, in order: the thread and
+// user; a JobScope key and the user; a named user; the run. A direct
+// CallTool with none of these is its own run, so no later call could read
+// its job: ok is false and the job is refused.
+func jobScope(ctx context.Context) (key string, ok bool) {
+	user := UserFrom(ctx)
 	if t := ThreadFrom(ctx); t != "" {
-		return "thread:" + t + "\x00" + UserFrom(ctx)
+		return "thread:" + t + "\x00" + user, true
 	}
-	if u := UserFrom(ctx); u != "" {
-		return "user:" + u
+	if k, _ := ctx.Value(keyJobScope).(string); k != "" {
+		return "scope:" + k + "\x00" + user, true
 	}
-	return "run:" + RunIDFrom(ctx)
+	if user != "" {
+		return "user:" + user, true
+	}
+	if one, _ := ctx.Value(keyOneShot).(bool); one {
+		return "", false
+	}
+	return "run:" + RunIDFrom(ctx), true
 }
 
 // Wrap returns tools that start each of tools in the background, followed by
@@ -183,7 +199,10 @@ func (j *Jobs) start(ctx context.Context, tool string, fn func(context.Context) 
 	if j.ctx.Err() != nil {
 		return "", errors.New("background jobs are closed")
 	}
-	scope := jobScope(ctx)
+	scope, ok := jobScope(ctx)
+	if !ok {
+		return "", errors.New("background jobs need a Thread, a User or a JobScope; this direct call has none, so its job could never be read back")
+	}
 	j.mu.Lock()
 	j.pruneLocked()
 	running := 0
@@ -233,7 +252,8 @@ func (j *Jobs) lookup(ctx context.Context, args map[string]any) (*job, error) {
 	defer j.mu.Unlock()
 	j.pruneLocked()
 	jb := j.jobs[id]
-	if jb == nil || jb.scope != jobScope(ctx) {
+	scope, ok := jobScope(ctx)
+	if jb == nil || !ok || jb.scope != scope {
 		return nil, fmt.Errorf("unknown job %q", id)
 	}
 	return jb, nil

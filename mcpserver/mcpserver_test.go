@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -267,7 +268,7 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal("both message and error")
 		}
 		if m != nil {
-			if out := s.handle(context.Background(), m, nil, nil); out != nil {
+			if out := s.handle(context.Background(), m, nil); out != nil {
 				if _, err := json.Marshal(out); err != nil {
 					t.Fatal(err)
 				}
@@ -394,4 +395,73 @@ func TestStdioDuplicateIDRefused(t *testing.T) {
 		t.Fatalf("cancelled call replied or ping lost: %s", line)
 	}
 	inW.Close()
+}
+
+// countModel answers every call and records how many messages it was sent.
+type countModel struct {
+	mu   sync.Mutex
+	seen []int
+}
+
+func (m *countModel) Generate(ctx context.Context, req kritrim.Request) (*kritrim.Response, error) {
+	m.mu.Lock()
+	m.seen = append(m.seen, len(req.Messages))
+	m.mu.Unlock()
+	return &kritrim.Response{Text: "answer", Stop: kritrim.StopDone}, nil
+}
+func (m *countModel) Stream(ctx context.Context, req kritrim.Request, emit func(kritrim.Delta)) (*kritrim.Response, error) {
+	return m.Generate(ctx, req)
+}
+
+// MCP callers must not end up sharing an AsTool sub-agent's conversation.
+func TestAsToolSessionsNotShared(t *testing.T) {
+	sm := &countModel{}
+	sub, err := kritrim.New(kritrim.Config{Model: sm, Session: kritrim.MemorySessions()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	front := backend(t, kritrim.Config{Tools: []kritrim.Tool{sub.AsTool("researcher", "r")}})
+	s, _ := New(front, Config{Tools: []string{"researcher"}})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"researcher","arguments":{"task":"x"}}}`
+	for i := 0; i < 2; i++ {
+		if _, out := call(t, s, body, nil); out["result"] == nil {
+			t.Fatalf("%v", out)
+		}
+	}
+	in := strings.NewReader(body + "\n" + strings.Replace(body, `"id":1`, `"id":2`, 1) + "\n")
+	if err := s.ServeStdio(context.Background(), in, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range sm.seen {
+		if n != 1 {
+			t.Fatalf("call %d saw %d messages: history shared between MCP calls (%v)", i, n, sm.seen)
+		}
+	}
+}
+
+func TestHTTPJobsPerUser(t *testing.T) {
+	jobs := kritrim.NewJobs(kritrim.JobsConfig{})
+	defer jobs.Close()
+	quick := kritrim.NewTool("quick", "q", func(ctx context.Context, in struct{}) (string, error) { return "ok", nil })
+	s, _ := New(backend(t, kritrim.Config{Tools: jobs.Wrap(quick)}), Config{
+		Auth: func(r *http.Request) ([]kritrim.Option, error) {
+			return []kritrim.Option{kritrim.User(r.Header.Get("X-User"))}, nil
+		},
+	})
+	_, out := call(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quick"}}`, map[string]string{"X-User": "alice"})
+	text := out["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	var started struct {
+		JobID string `json:"job_id"`
+	}
+	if json.Unmarshal([]byte(text), &started) != nil || started.JobID == "" {
+		t.Fatalf("%v", out)
+	}
+	wait := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job_wait","arguments":{"job_id":"` + started.JobID + `"}}}`
+	if _, out := call(t, s, wait, map[string]string{"X-User": "alice"}); out["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("alice cannot read her job: %v", out)
+	}
+	if _, out := call(t, s, wait, map[string]string{"X-User": "bob"}); out["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("bob read alice's job: %v", out)
+	}
 }

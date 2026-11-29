@@ -70,6 +70,9 @@ func (a *Agent) CallTool(ctx context.Context, name string, args map[string]any, 
 	o := resolveOptions(opts)
 	a.identity(&o)
 	ctx = a.runContext(ctx, o, newID(), newState(nil))
+	// Each CallTool is a run of its own; background jobs use this to refuse
+	// a start whose job_id no later call could ever read.
+	ctx = context.WithValue(ctx, keyOneShot, true)
 	res, pause := a.executeCall(ctx, o, ToolCall{ID: newID(), Name: name, Args: args}, func(Event) {})
 	if pause != nil {
 		return "", errors.New("kritrim: tool needs approval; use Run with a thread")

@@ -82,6 +82,8 @@ const (
 	keyEnv
 	keyState
 	keyCall
+	keyJobScope
+	keyOneShot
 )
 
 // callIDFrom returns the id of the tool call being run.

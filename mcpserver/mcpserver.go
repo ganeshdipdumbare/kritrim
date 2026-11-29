@@ -78,10 +78,12 @@ type Config struct {
 
 // Server is an MCP server for one agent.
 type Server struct {
-	agent  *kritrim.Agent
-	cfg    Config
-	tools  []kritrim.Tool
-	byName map[string]bool
+	agent *kritrim.Agent
+	cfg   Config
+	tools []kritrim.Tool
+	// httpScope is the JobScope of this server\'s HTTP calls.
+	httpScope string
+	byName    map[string]bool
 }
 
 // New checks cfg against the agent's tools.
@@ -108,7 +110,7 @@ func New(a *kritrim.Agent, cfg Config) (*Server, error) {
 	for _, t := range a.Tools() {
 		all[t.Name] = t
 	}
-	s := &Server{agent: a, cfg: cfg, byName: map[string]bool{}}
+	s := &Server{agent: a, cfg: cfg, byName: map[string]bool{}, httpScope: "mcp-http-" + randomID()}
 	add := func(t kritrim.Tool) error {
 		if t.IsRisky() && !cfg.AllowRisky {
 			return fmt.Errorf("mcpserver: tool %q is Risky; set AllowRisky to expose it", t.Name)
@@ -202,10 +204,9 @@ func decode(b []byte) (*message, *message) {
 
 // handle runs one request and returns its reply, or nil for a notification.
 //
-// pre are the transport's defaults (a connection thread), which
-// Config.Options may override; post are Auth's identity options, which
-// nothing overrides.
-func (s *Server) handle(ctx context.Context, m *message, pre, post []kritrim.Option) *message {
+// opts are Auth's identity options, applied after Config.Options so
+// nothing overrides them.
+func (s *Server) handle(ctx context.Context, m *message, opts []kritrim.Option) *message {
 	switch m.Method {
 	case "initialize":
 		var p struct {
@@ -251,7 +252,7 @@ func (s *Server) handle(ctx context.Context, m *message, pre, post []kritrim.Opt
 		}
 		ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 		defer cancel()
-		all := append(append(append([]kritrim.Option(nil), pre...), s.cfg.Options...), post...)
+		all := append(append([]kritrim.Option(nil), s.cfg.Options...), opts...)
 		out, err := s.agent.CallTool(ctx, p.Name, p.Arguments, all...)
 		if err != nil {
 			text := err.Error()
@@ -279,12 +280,12 @@ func (s *Server) handle(ctx context.Context, m *message, pre, post []kritrim.Opt
 // notifications/cancelled from the client cancels its call (which then gets
 // no reply), and a call reusing the id of one in flight is refused.
 //
-// Each connection runs its calls on a thread of its own, so background jobs
-// a client starts stay visible to it and to no other connection;
-// Config.Options can set a Thread instead.
+// Each connection gets its own kritrim.JobScope, so background jobs a client
+// starts stay visible to it and to no other connection. No Thread is set:
+// calls stay thread-less, so AsTool sub-agents never share a session.
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
+	ctx = kritrim.JobScope(ctx, "mcp-stdio-"+randomID())
 	ctx, stop := context.WithCancel(ctx)
-	conn := []kritrim.Option{kritrim.Thread("mcp-stdio-" + randomID())}
 	var wmu sync.Mutex
 	enc := json.NewEncoder(w)
 	send := func(m *message) {
@@ -370,7 +371,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			continue
 		}
 		if m.Method != "tools/call" {
-			if out := s.handle(ctx, m, conn, nil); out != nil && m.isRequest() {
+			if out := s.handle(ctx, m, nil); out != nil && m.isRequest() {
 				send(out)
 			}
 			continue
@@ -399,7 +400,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			defer wg.Done()
 			defer func() { <-sem }()
 			defer cancel()
-			out := s.handle(cctx, m, conn, nil)
+			out := s.handle(cctx, m, nil)
 			cmu.Lock()
 			delete(cancels, key)
 			// Only a call the client itself cancelled goes unanswered, per
@@ -456,9 +457,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	// Stateless HTTP has no connection to scope by: calls share one thread,
-	// and Auth's User keeps callers' background jobs apart.
-	writeJSON(w, http.StatusOK, s.handle(r.Context(), m, httpThread, opts))
+	// Stateless HTTP has no connection to scope by: background jobs are
+	// scoped to this server and Auth's User, so authenticated callers never
+	// see each other's jobs. Without Auth, loopback clients share them.
+	writeJSON(w, http.StatusOK, s.handle(kritrim.JobScope(r.Context(), s.httpScope), m, opts))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -507,8 +509,6 @@ type inflight struct {
 	cancel   context.CancelFunc
 	byClient bool // cancelled by notifications/cancelled; guarded by cmu
 }
-
-var httpThread = []kritrim.Option{kritrim.Thread("mcp-http")}
 
 func randomID() string {
 	var b [8]byte

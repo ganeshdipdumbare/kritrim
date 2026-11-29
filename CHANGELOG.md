@@ -31,7 +31,8 @@ Additive; no v1 API changes.
   optional `Auth`, and Risky tools held back unless `AllowRisky`;
   `examples/mcp-server`.
 - **Background tools.** `NewJobs`, `Jobs.Wrap`, and the `job_status`,
-  `job_wait` and `job_cancel` tools, scoped per thread.
+  `job_wait` and `job_cancel` tools, scoped per thread and user, or by
+  `JobScope` (set per connection by `mcpserver`) when there is no thread.
 - **`multiagent.TeamTool`.** The model assembles a sequence or swarm of
   agents at run time from a host factory and a tool allowlist, under a
   shared token budget.

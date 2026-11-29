@@ -53,6 +53,7 @@ kritrim.Risky(Tool) Tool
 kritrim.SchemaOf(v) map[string]any
 kritrim.NewJobs(JobsConfig) *Jobs
 (*Jobs).Wrap(...Tool) []Tool
+kritrim.JobScope(ctx, key) context.Context
 
 kritrim.Thread(id) Option
 kritrim.Output(&v) Option
@@ -689,8 +690,11 @@ a, _ := kritrim.New(kritrim.Config{Model: model, Tools: jobs.Wrap(crawl, build)}
 A wrapped tool keeps its name, schema and `Risky` mark, so its start goes
 through every check, then returns `{"job_id": ...}` at once. `job_status`,
 `job_wait` and `job_cancel` read it later, in this run or a later one on the
-same thread; other threads cannot see it. Jobs outlive the run that started
-them and stop at `Close`, at `JobsConfig.Timeout`, or on `job_cancel`.
+same thread; other threads cannot see it. Without a thread, a job belongs
+to its `JobScope` (which `mcpserver` sets per connection) or its `User`; a
+direct `CallTool` with none of these is refused, since nothing could read
+its job back. Jobs outlive the run that started them and stop at `Close`,
+at `JobsConfig.Timeout`, or on `job_cancel`.
 
 ## A2A
 
