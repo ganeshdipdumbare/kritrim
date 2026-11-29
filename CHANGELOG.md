@@ -4,7 +4,7 @@ All notable changes. kritrim follows [semantic versioning](https://semver.org)
 from v1.0.0 on; see [docs/API.md](docs/API.md) for what the promise covers and
 [docs/MIGRATING.md](docs/MIGRATING.md) for moving from v0.9.
 
-## Unreleased (v1.1.0)
+## v1.1.0 — 2026-11-29
 
 Additive; no v1 API changes.
 
@@ -46,6 +46,13 @@ Additive; no v1 API changes.
   Both providers report the cached prefix outside their input count; kritrim
   now adds it back, so `In` means the whole prompt on every provider. With
   caching on, `Limits.Tokens` counts those tokens, so budgets are stricter.
+
+### Fixed
+
+- **Sealed box start-up race.** `ServeBox` began reading host requests
+  before it registered its handlers, so a request that arrived at once
+  (such as `run.start`) could fail with "unknown method". Every handler is
+  now registered before the first read.
 
 ## v1.0.5 — 2026-11-28
 

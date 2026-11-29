@@ -270,7 +270,7 @@ release targets build.
 Found and fixed on the way: a sealed box on Docker was killed when `New`
 returned, and Docker `Exec` dropped stdin.
 
-## v1.1 — parity pass 3 (in progress)
+## v1.1 — parity pass 3 (shipped)
 
 A third comparison with Strands Agents, keeping the v1 API.
 

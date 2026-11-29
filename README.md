@@ -914,7 +914,9 @@ check against the latest v1 release. Numbers are in
 
 ## Status
 
-v1.0 is stable: core loop, providers (OpenAI-compatible, Anthropic, Gemini,
+v1.1 is the current release; the v1 API is stable. v1.1 added prompt-cache
+usage and Bedrock cache points, cost budgets, browser streaming, an MCP
+server, background tools and model-built teams. v1.0 covers the core loop, providers (OpenAI-compatible, Anthropic, Gemini,
 Bedrock) with reasoning, routing and guardrails, tools, sessions, durable
 approvals, hooks, context strategies, audit, authorization, PII, tracing,
 Docker/Local/SSH/E2B/Tensorlake/Daytona/microsandbox/Firecracker sandboxes,

@@ -37,7 +37,7 @@
 <body data-page="introduction">
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="banner"><a href="#status">kritrim v1.0 is stable: cloud and microVM sandboxes, guardrails, semantic memory and the evals CLI <b>See what's new →</b></a></div>
+<div class="banner"><a href="#status">kritrim v1.1: an MCP server, background tools, cost budgets, browser streaming and model-built teams <b>See what's new →</b></a></div>
 
 <header class="topbar">
   <div class="in">
@@ -2055,7 +2055,7 @@ if err := kritrim.VerifyAudit(".agent/audit.jsonl", kritrim.AuditKey(key)); err 
 
     <section id="status" class="page">
     <h1>Status and roadmap</h1>
-    <p class="lede">v1.0 is stable. This page lists what shipped and what is deliberately out of scope. For the full release plan with gates, see <a href="https://github.com/ganeshdipdumbare/kritrim/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a>.</p>
+    <p class="lede">v1.1 is the current release, and the v1 API is stable. This page lists what shipped and what is deliberately out of scope. For the full release plan with gates, see <a href="https://github.com/ganeshdipdumbare/kritrim/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a>.</p>
 
     <h2>Shipped surface</h2>
     <p>Columns: product area and its status in the v1 line.</p>
@@ -2078,6 +2078,8 @@ if err := kritrim.VerifyAudit(".agent/audit.jsonl", kritrim.AuditKey(key)); err 
         <tr><td>Hooks that retry, swap and end; cron schedules; shared dedupe stores</td><td>shipped in v1.0</td></tr>
         <tr><td>Evals CLI generate/run/traces, recorded-trace scoring</td><td>shipped in v1.0</td></tr>
         <tr><td>Stable API, signed releases, migration guide, benchmarks</td><td>shipped in v1.0</td></tr>
+        <tr><td>Prompt-cache usage on every provider, Bedrock cache points, cost estimates and budgets</td><td>shipped in v1.1</td></tr>
+        <tr><td>MCP server, browser streaming (SSE), background tools, model-built teams</td><td>shipped in v1.1</td></tr>
         <tr><td>Voice/bidi, workflow primitive, deploy guides, declarative config</td><td>out of scope</td></tr>
       </tbody>
     </table></div>
