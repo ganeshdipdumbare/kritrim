@@ -991,8 +991,8 @@ a, err := kritrim.New(kritrim.Config{
 
     <h2>2. Control what reaches the prompt</h2>
     <p>Tools leave recall to the model. <code>memory.Inject(store, n)</code> instead recalls up to <code>n</code> memories that match the latest user message and adds them to the system prompt before each model call, so the model sees them without asking. It stores nothing. Use both, or one:</p>
-    <div class="code" data-title="go"><pre><code class="language-go">Hooks: kritrim.Chain(guard.PII(), memory.Inject(store, 5)),</code></pre></div>
-    <p>Put <code>guard.PII</code> or another guard first so injected memories are redacted like everything else.</p>
+    <div class="code" data-title="go"><pre><code class="language-go">Hooks: kritrim.Chain(memory.Inject(store, 5), guard.PII()),</code></pre></div>
+    <p>Put <code>memory.Inject</code> before <code>guard.PII</code>. Each hook sees only what the ones before it produced, so a redactor that runs first never sees the memories injected after it.</p>
 
     <h2>3. Search by meaning (optional)</h2>
     <p>Recall is lexical by default. <code>memory.NewSemantic</code> wraps a store with embedding search, blended with the keyword score. Embedders: <code>OpenAIEmbedder</code> (and compatible APIs), <code>OllamaEmbedder</code>, <code>GeminiEmbedder</code>, <code>BedrockEmbedder</code>.</p>
@@ -1431,7 +1431,7 @@ if errors.Is(err, kritrim.ErrSessionTampered) {
 	Model: model,
 	Hooks: kritrim.Chain(guard.PII("email", "credit_card"), trace.OTel(otelCfg)),
 })</code></pre></div>
-    <p>Hooks in a chain see the changes of the ones before them, so put <code>guard.PII</code> before tracing, memory and anything else that reads text.</p>
+    <p>Hooks in a chain see the changes of the ones before them. Put <code>guard.PII</code> after anything that adds text to the request (<code>memory.Inject</code>, <code>plugin.Inject</code>, <code>plugin.Steer</code>) and before anything that reads it (tracing, logging).</p>
 
     <h2>2. What it covers</h2>
     <div class="table"><table>
@@ -1931,9 +1931,9 @@ res, _ := a.Run(ctx, "What is the total?",
     <p><code>Config.Hooks</code> takes one value. <code>kritrim.Chain</code> combines several:</p>
     <div class="code" data-title="go"><pre><code class="language-go">Hooks: kritrim.Chain(
 	policy.Hooks(),          // deny first
-	guard.PII(),             // then redact
 	memory.Inject(store, 5), // then add context
-	trace.OTel(otelCfg),     // observe last, so it sees the guarded values
+	guard.PII(),             // then redact, including what was just added
+	trace.OTel(otelCfg),     // observe last, so it sees the redacted values
 ),</code></pre></div>
     <p>Every hook runs in the order given, for <code>Before</code> and <code>After</code> alike, and each sees the changes of the ones before it. A <code>Before</code> hook that errors, or a <code>BeforeTool</code> that sets <code>Deny</code>, stops the chain.</p>
 
