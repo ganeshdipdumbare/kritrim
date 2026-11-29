@@ -16,7 +16,9 @@ func InBox() bool { return os.Getenv("KRITRIM_BOX") == "1" }
 // ServeBox runs the agent inside a sealed box, driven by the host over r/w.
 // It returns when the connection closes or ctx is done.
 func ServeBox(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
-	p := newPeer(r, w)
+	// Every handler is registered before the first read: the host may send
+	// run.start the moment the box is up.
+	p := newIdlePeer(w)
 	a := newBoxAgent(cfg, p)
 	p.handle("ping", func(context.Context, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil })
 	p.handle("tools.add", func(_ context.Context, raw json.RawMessage) (any, error) {
@@ -79,6 +81,7 @@ func ServeBox(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
 		}
 		return res, nil
 	})
+	p.start(r)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
