@@ -166,8 +166,12 @@ kbd { font: 500 11px var(--f-mono); color: var(--fg-3); border: 1px solid var(--
 }
 .group > button svg { width: 12px; height: 12px; color: var(--fg-3); transition: transform .18s var(--ease); }
 .group[data-open="true"] > button svg { transform: rotate(90deg); }
-.group .items { display: none; margin-top: 3px; }
-.group[data-open="true"] .items { display: block; }
+.group > .items { display: none; margin-top: 3px; }
+.group[data-open="true"] > .items { display: block; }
+.group.sub { margin: 2px 0 4px; }
+.group.sub > button { padding: 4px 6px; font: 500 14px/1.5 var(--f-sans); letter-spacing: 0; text-transform: none; color: var(--fg-2); }
+.group.sub > button:hover { color: var(--fg); }
+.group.sub > .items { margin: 1px 0 0 8px; padding-left: 8px; border-left: 1px solid var(--line); }
 .side a.item { display: block; padding: 4px 6px; margin: 1px 0; border-radius: 3px; text-decoration: none; color: var(--fg-2); font-size: 14px; line-height: 1.5; }
 .side a.item:hover { color: var(--fg); }
 .side a.item[aria-current="page"] { background: var(--accent); color: var(--on-accent); font-weight: 500; }

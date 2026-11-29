@@ -1,12 +1,42 @@
 (function () {
+  // NAV is the sidebar and the reading order (prev/next). A group holds page ids
+  // and, for nesting, more groups: { title, pages: ["id", { title, pages }] }.
   var NAV = [
-    { title: "Get started", pages: ["introduction", "installation", "quickstart", "concepts"] },
-    { title: "Build guides", pages: ["tools", "sessions", "context", "approvals", "structured-output", "streaming"] },
-    { title: "Run guides", pages: ["security", "authorization", "sandboxes", "sealed", "observability"] },
-    { title: "Components", pages: ["providers", "mcp", "a2a", "multiagent", "evals", "triggers", "memory-skills"] },
+    { title: "Get started", pages: ["introduction", "quickstart", "ai-coding-agents"] },
+    { title: "Migrate", pages: ["choosing-foundation", "from-strands"] },
+    { title: "Build guides", pages: [
+      { title: "Tools", pages: ["tools", "guide-mcp-tools", "guide-custom-tools", "guide-background-tools"] },
+      "sessions", "memory",
+      { title: "Responses", pages: ["structured-output", "streaming", "browser-stream"] },
+      "context", "approvals", "multiagent-pattern"
+    ] },
+    { title: "Run guides", pages: [
+      { title: "Observe", pages: ["observability", "metrics", "traces", "logs"] },
+      { title: "Secure", pages: ["security", "guardrails", "trusted-history", "pii-redaction", "authorization", "sandboxes", "sealed"] },
+      "evals", "triggers", "deploy"
+    ] },
+    { title: "Components", pages: [
+      "agent-loop", "lifecycle", "state", "snapshots", "prompts", "hooks", "hook-events", "retry", "interrupts",
+      { title: "Context management", pages: ["context-overview", "context-builtin", "context-custom"] },
+      { title: "Models", pages: ["providers", "model-routing", "prompt-caching", "model-anthropic", "model-openai",
+        "model-openai-responses", "model-gemini", "model-bedrock", "model-ollama", "model-deepseek", "model-groq",
+        "model-mistral", "model-openrouter", "model-litellm", "model-compatible", "model-mock", "model-custom"] },
+      { title: "Tools", pages: ["tool-result-format", "mcp", "mcp-server", "tool-executors",
+        { title: "Vended tools", pages: ["vended-tools", "tool-time", "tool-http", "tool-web-fetch", "tool-web-search",
+          "tool-shell", "tool-files", "tool-read", "tool-write", "tool-edit", "tool-notebook", "tool-python",
+          "tool-sleep", "tool-stop", "tool-ask-user"] }
+      ] },
+      { title: "Plugins", pages: ["plugins", "skills", "plugin-offload", "plugin-inject", "plugin-steer", "todos", "goal-loop", "cost"] },
+      { title: "Interventions", pages: ["interventions", "human-in-the-loop", "authz", "steering"] },
+      { title: "Sandbox", pages: ["sandbox-overview", "sandbox-available", "sandbox-custom"] },
+      { title: "Multi-agent", pages: ["a2a", "a2a-server", "agents-as-tools", "swarm", "graph", "team-tool", "workflow"] },
+      { title: "Streaming", pages: ["stream-iterators", "stream-callbacks", "stream-events"] }
+    ] },
     { title: "Examples", pages: ["gbot"] },
-    { title: "Reference", pages: ["reference-api", "status"] }
+    { title: "Reference", pages: ["versioning", "reference-api", "status"] }
   ];
+  // Pages that were renamed or merged keep their old links working.
+  var ALIAS = { installation: "quickstart", concepts: "agent-loop", "memory-skills": "memory", multiagent: "multiagent-pattern" };
   var ICON = {
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>',
@@ -17,11 +47,13 @@
 
   var pages = Object.create(null), order = [], groupOf = Object.create(null);
   document.querySelectorAll("section.page").forEach(function (s) { pages[s.id] = s; });
-  NAV.forEach(function (g) {
-    g.pages.forEach(function (id) {
-      if (pages[id]) { order.push(id); groupOf[id] = g.title || ""; }
+  (function walk(list, path) {
+    list.forEach(function (it) {
+      if (typeof it === "string") {
+        if (pages[it] && !groupOf[it]) { order.push(it); groupOf[it] = path; }
+      } else walk(it.pages, path.concat(it.title));
     });
-  });
+  })(NAV, []);
   function title(id) {
     var p = pages[id];
     if (!p) return id;
@@ -30,32 +62,37 @@
     return h ? h.textContent.trim() : id;
   }
 
+  // heading is the page's own h1: several pages share the sidebar label
+  // "Overview", so the tab title, pager and search use the h1 instead.
+  function heading(id) {
+    var h = pages[id] && pages[id].querySelector("h1");
+    return h ? h.textContent.trim() : title(id);
+  }
+
   // ---- sidebar ----
   var sidenav = document.getElementById("sidenav");
   var openGroups = {};
   try { openGroups = JSON.parse(localStorage.getItem("kritrim-nav-open") || "{}") || {}; } catch (e) {}
   function saveGroups() { try { localStorage.setItem("kritrim-nav-open", JSON.stringify(openGroups)); } catch (e) {} }
-  if (sidenav) {
-    NAV.forEach(function (g) {
-      if (!g.title) {
-        g.pages.forEach(function (id) {
-          if (pages[id]) sidenav.insertAdjacentHTML("beforeend", '<a class="item top-item" href="#' + id + '">' + title(id) + "</a>");
-        });
-        return;
-      }
-      var open = openGroups[g.title] !== undefined ? !!openGroups[g.title] : true;
-      var html = '<div class="group" data-open="' + open + '"><button type="button" aria-expanded="' + open + '">' + g.title + ICON.chev + '</button><div class="items">';
-      g.pages.forEach(function (id) {
-        if (pages[id]) html += '<a class="item" href="#' + id + '">' + title(id) + "</a>";
-      });
-      sidenav.insertAdjacentHTML("beforeend", html + "</div></div>");
+  function groupHTML(g, path) {
+    var key = path.concat(g.title).join(" / ");
+    var open = openGroups[key] !== undefined ? !!openGroups[key] : path.length === 0;
+    var html = '<div class="group' + (path.length ? " sub" : "") + '" data-open="' + open + '" data-key="' + key +
+      '"><button type="button" aria-expanded="' + open + '">' + g.title + ICON.chev + '</button><div class="items">';
+    g.pages.forEach(function (it) {
+      if (typeof it === "string") { if (pages[it]) html += '<a class="item" href="#' + it + '">' + title(it) + "</a>"; }
+      else html += groupHTML(it, path.concat(g.title));
     });
+    return html + "</div></div>";
+  }
+  if (sidenav) {
+    NAV.forEach(function (g) { sidenav.insertAdjacentHTML("beforeend", groupHTML(g, [])); });
     sidenav.querySelectorAll(".group > button").forEach(function (b) {
       b.addEventListener("click", function () {
         var g = b.parentNode, open = g.dataset.open !== "true";
         g.dataset.open = String(open);
         b.setAttribute("aria-expanded", String(open));
-        openGroups[b.textContent.trim()] = open;
+        openGroups[g.dataset.key] = open;
         saveGroups();
       });
     });
@@ -148,6 +185,7 @@
   var crumbs = document.getElementById("crumbs"), pager = document.getElementById("pager"), toc = document.getElementById("toc");
   var current = null;
   function pageFor(hash) {
+    if (ALIAS[hash]) hash = ALIAS[hash];
     if (pages[hash]) return { page: hash };
     var el = hash && document.getElementById(hash);
     if (el) { var s = el.closest("section.page"); if (s) return { page: s.id, anchor: el }; }
@@ -161,14 +199,17 @@
       document.querySelectorAll(".side a.item").forEach(function (a) {
         var on = a.getAttribute("href") === "#" + id;
         if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-        if (on) { var g = a.closest(".group"); if (g) { g.dataset.open = "true"; g.querySelector("button").setAttribute("aria-expanded", "true"); } }
+        for (var g = on && a.closest(".group"); g; g = g.parentNode.closest(".group")) {
+          g.dataset.open = "true";
+          g.querySelector(":scope > button").setAttribute("aria-expanded", "true");
+        }
       });
       var grp = groupOf[id];
-      if (crumbs) crumbs.innerHTML = grp ? "<span>" + grp + "</span>" + ICON.chev + "<span>" + title(id) + "</span>" : "<span>Docs</span>";
+      if (crumbs) crumbs.innerHTML = grp && grp.length ? grp.concat(title(id)).map(function (t) { return "<span>" + t + "</span>"; }).join(ICON.chev) : "<span>Docs</span>";
       var i = order.indexOf(id), prev = order[i - 1], next = order[i + 1];
       if (pager) {
-        pager.innerHTML = (prev ? '<a href="#' + prev + '"><small>Previous</small><b>' + title(prev) + "</b></a>" : "<span></span>") +
-          (next ? '<a class="next" href="#' + next + '"><small>Next</small><b>' + title(next) + "</b></a>" : "");
+        pager.innerHTML = (prev ? '<a href="#' + prev + '"><small>Previous</small><b>' + heading(prev) + "</b></a>" : "<span></span>") +
+          (next ? '<a class="next" href="#' + next + '"><small>Next</small><b>' + heading(next) + "</b></a>" : "");
       }
       var hs = id === "introduction" ? pages[id].querySelectorAll(".section-head h2") : pages[id].querySelectorAll("h2, h3");
       if (toc) {
@@ -187,11 +228,11 @@
         });
         if (!hs.length) toc.innerHTML = '<a href="#' + id + '" class="on">' + title(id) + "</a>";
       }
-      var top = id === "introduction" ? "" : id === "reference-api" || id === "status" ? "api" : "docs";
+      var top = id === "introduction" ? "" : id === "reference-api" || id === "status" || id === "versioning" ? "api" : id === "gbot" ? "case" : "docs";
       document.querySelectorAll(".toplinks a").forEach(function (a) {
         if (a.dataset.top === top) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
       });
-      document.title = title(id) + " · kritrim docs";
+      document.title = (id === "introduction" ? title(id) : heading(id)) + " · kritrim docs";
       document.body.classList.remove("nav-open");
       var mb = document.getElementById("menubtn");
       if (mb) mb.setAttribute("aria-expanded", "false");
@@ -240,7 +281,7 @@
   var pal = document.getElementById("palette"), pq = document.getElementById("pq"), plist = document.getElementById("plist"), sel = 0, results = [];
   var index = [];
   order.forEach(function (id) {
-    index.push({ href: id, label: title(id), where: groupOf[id] || "Docs", text: pages[id].textContent.toLowerCase() });
+    index.push({ href: id, label: id === "introduction" ? title(id) : heading(id), where: (groupOf[id] || []).join(" / ") || "Docs", text: pages[id].textContent.toLowerCase() });
     pages[id].querySelectorAll("h2, h3").forEach(function (h, k) {
       if (!h.id) h.id = id + "-" + (k + 1);
       var label = h.getAttribute("data-toc") || h.innerText.replace(/\s+/g, " ").trim();
