@@ -35,7 +35,8 @@ type JobsConfig struct {
 // starts the job, which returns {"job_id": ...} at once. Wrap also adds
 // job_status, job_wait and job_cancel. A job is visible only to the scope
 // that started it: its thread and user, else its JobScope and user, else its
-// user, else its run (see JobScope; mcpserver sets one per connection). A
+// user, else its run (see JobScope; mcpserver sets one per stdio connection
+// and one per server over HTTP, where only the caller's User separates). A
 // direct CallTool with none of these is refused. The running-job cap,
 // JobsConfig.Max, is per scope too. A job is not stopped
 // when that run ends: Close, the job's Timeout or job_cancel stops it. Jobs

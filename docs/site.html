@@ -877,7 +877,7 @@ a, err := kritrim.New(kritrim.Config{
 })</code></pre></div>
     <ul>
       <li>A wrapped tool keeps its name, schema and <code>Risky</code> mark. The call that starts a job goes through validation, authorization, hooks and approval like any other.</li>
-      <li>A job belongs to its thread and user. With no thread it belongs to its <code>JobScope</code> (set with <code>kritrim.JobScope(ctx, key)</code>; <code>mcpserver</code> sets one per connection), then to its user, then to its run. A direct <code>CallTool</code> with none of these is refused, because nothing could ever read its result back.</li>
+      <li>A job belongs to its thread and user. With no thread it belongs to its <code>JobScope</code> (set with <code>kritrim.JobScope(ctx, key)</code>; <code>mcpserver</code> sets one per stdio connection, but only one per server over HTTP, where callers are kept apart solely by the <code>User</code> their <code>Auth</code> returns), then to its user, then to its run. A direct <code>CallTool</code> with none of these is refused, because nothing could ever read its result back.</li>
       <li>Jobs outlive the run that started them. They stop at <code>Jobs.Close</code>, at <code>JobsConfig.Timeout</code> (default 30 minutes), or on <code>job_cancel</code>. <code>JobsConfig.Max</code> (default 8) caps running jobs per scope.</li>
       <li>Jobs live in memory: they do not survive a restart. Call <code>Wrap</code> once per agent, since the three job tools share their names.</li>
     </ul>

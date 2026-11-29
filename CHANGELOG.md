@@ -32,7 +32,9 @@ Additive; no v1 API changes.
   `examples/mcp-server`.
 - **Background tools.** `NewJobs`, `Jobs.Wrap`, and the `job_status`,
   `job_wait` and `job_cancel` tools, scoped per thread and user, or by
-  `JobScope` (set per connection by `mcpserver`) when there is no thread.
+  `JobScope` when there is no thread (`mcpserver` sets one per stdio
+  connection, and one per server over HTTP, where callers are kept apart
+  only by their `User`).
 - **`multiagent.TeamTool`.** The model assembles a sequence or swarm of
   agents at run time from a host factory and a tool allowlist, under a
   shared token budget.
