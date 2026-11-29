@@ -156,7 +156,7 @@ func (m *bedrockModel) request(req Request) brRequest {
 	out := brRequest{}
 	if req.System != "" {
 		out.System = []brContent{{Text: req.System}}
-		if req.Cache {
+		if req.Cache && bedrockCaches(m.name) {
 			out.System = append(out.System, brContent{CachePoint: brCache})
 		}
 	}
@@ -208,7 +208,7 @@ func (m *bedrockModel) request(req Request) brRequest {
 			tc.Tools = append(tc.Tools, spec)
 			tc.ToolChoice = map[string]any{"tool": map[string]any{"name": name}}
 		}
-		if req.Cache {
+		if req.Cache && bedrockCaches(m.name) {
 			tc.Tools = append(tc.Tools, brToolSpec{CachePoint: brCache})
 		}
 		out.ToolConfig = tc
@@ -282,4 +282,24 @@ func (m *bedrockModel) parse(raw brResponse, req Request) *Response {
 // environment.
 func awsCredentials(c ModelConfig) awssig.Credentials {
 	return awssig.Credentials{Region: c.Region, AccessKey: c.AccessKey, SecretKey: c.SecretKey, SessionToken: c.SessionToken}.FromEnv()
+}
+
+// bedrockCaches reports whether a Bedrock model accepts cachePoint blocks.
+// Converse rejects them on other models, so PromptCache is a no-op there, as
+// it always was. Supported: Amazon Nova, and Claude from 3.5 Haiku and 3.7
+// Sonnet on; Claude 2, Instant, 3 and 3.5 Sonnet are not.
+func bedrockCaches(model string) bool {
+	m := strings.ToLower(model)
+	if strings.Contains(m, "amazon.nova") {
+		return true
+	}
+	if !strings.Contains(m, "anthropic.claude") {
+		return false
+	}
+	for _, old := range []string{"claude-v2", "claude-instant", "claude-3-sonnet", "claude-3-haiku", "claude-3-opus", "claude-3-5-sonnet"} {
+		if strings.Contains(m, old) {
+			return false
+		}
+	}
+	return true
 }

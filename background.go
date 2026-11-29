@@ -34,7 +34,8 @@ type JobsConfig struct {
 // validation, authorization, hooks and approval apply to the call that
 // starts the job, which returns {"job_id": ...} at once. Wrap also adds
 // job_status, job_wait and job_cancel. A job is visible only to the thread
-// that started it (or, with no thread, to the run), and it is not stopped
+// and user that started it (with no thread, to that user: give MCP or
+// CallTool callers distinct kritrim.User values), and it is not stopped
 // when that run ends: Close, the job's Timeout or job_cancel stops it. Jobs
 // live in this process; they do not survive a restart.
 type Jobs struct {
@@ -77,12 +78,14 @@ func NewJobs(cfg JobsConfig) *Jobs {
 // Close cancels every running job. Safe to call twice.
 func (j *Jobs) Close() { j.cancel() }
 
-// jobScope keys a job to whoever may see it.
+// jobScope keys a job to whoever may see it: the thread and user, or, for a
+// call with no thread (CallTool, an MCP client), the user alone. Every
+// CallTool gets a fresh run ID, so the run cannot be the key.
 func jobScope(ctx context.Context) string {
 	if t := ThreadFrom(ctx); t != "" {
 		return "thread:" + t + "\x00" + UserFrom(ctx)
 	}
-	return "run:" + RunIDFrom(ctx)
+	return "user:" + UserFrom(ctx)
 }
 
 // Wrap returns tools that start each of tools in the background, followed by

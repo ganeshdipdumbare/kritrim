@@ -11,10 +11,16 @@ Additive; no v1 API changes.
 ### Added
 
 - **Prompt caching beyond Anthropic.** `Config.PromptCache` now also places
-  `cachePoint` blocks after the system prompt and tools on Bedrock Converse.
+  `cachePoint` blocks after the system prompt and tools on Bedrock Converse,
+  for the models that accept them (Amazon Nova; Claude 3.5 Haiku, 3.7 Sonnet
+  and later). On other Bedrock models it stays a no-op.
 - **Cached-token usage.** `Usage.CacheRead` and `Usage.CacheWrite`, parsed
   from Anthropic, Bedrock, OpenAI Chat, OpenAI Responses and Gemini, and
-  exported as `cache_read` / `cache_write` token metrics by `trace.OTel`.
+  exported by `trace.OTel` as a separate `kritrim.model.cache_tokens` metric
+  (`kind` = `read` / `write`), so summing `kritrim.model.tokens` still gives
+  the true total.
+- **`Response.Model`** names the model that answered, which after a
+  fallback is not `Request.Model`.
 - **`cost` package.** `Table`, `Price`, `Of` and `Budget`: estimate a run's
   cost from a caller-supplied price table and end a run that exceeds a
   limit (`StopHook`).

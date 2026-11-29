@@ -280,3 +280,66 @@ func FuzzDecode(f *testing.F) {
 }
 
 func must(b []byte, _ error) []byte { return b }
+
+func TestStdioEOFCancelsInFlight(t *testing.T) {
+	started := make(chan struct{})
+	a := backend(t, kritrim.Config{Tools: []kritrim.Tool{
+		kritrim.NewTool("hang", "h", func(ctx context.Context, in struct{}) (string, error) {
+			close(started)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}),
+	}})
+	s, _ := New(a, Config{})
+	inR, inW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- s.ServeStdio(context.Background(), inR, io.Discard) }()
+	inW.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hang"}}` + "\n"))
+	<-started
+	inW.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeStdio hung on EOF with a call in flight")
+	}
+}
+
+func TestStdioDuplicateIDRefused(t *testing.T) {
+	started := make(chan struct{})
+	a := backend(t, kritrim.Config{Tools: []kritrim.Tool{
+		kritrim.NewTool("hang", "h", func(ctx context.Context, in struct{}) (string, error) {
+			close(started)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}),
+	}})
+	s, _ := New(a, Config{})
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	go func() { s.ServeStdio(context.Background(), inR, outW); outW.Close() }()
+	rd := bufio.NewReader(outR)
+	inW.Write([]byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"hang"}}` + "\n"))
+	<-started
+	inW.Write([]byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"add","arguments":{"a":1,"b":2}}}` + "\n"))
+	line, err := rd.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	json.Unmarshal(line, &m)
+	if m["error"] == nil {
+		t.Fatalf("duplicate id accepted: %s", line)
+	}
+	// The original call is still cancellable by its id.
+	inW.Write([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}` + "\n"))
+	inW.Write([]byte(`{"jsonrpc":"2.0","id":8,"method":"ping"}` + "\n"))
+	line, _ = rd.ReadBytes('\n')
+	json.Unmarshal(line, &m)
+	if m["id"] != float64(8) {
+		t.Fatalf("cancelled call replied or ping lost: %s", line)
+	}
+	inW.Close()
+}

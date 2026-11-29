@@ -69,7 +69,7 @@ func TestBedrockCachePoint(t *testing.T) {
 	var body map[string]any
 	srv := serveJSON(t, &body, `{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},"stopReason":"end_turn",
 		"usage":{"inputTokens":3,"outputTokens":2,"cacheReadInputTokens":40,"cacheWriteInputTokens":7}}`)
-	m := Bedrock("b", ModelConfig{BaseURL: srv.URL, Region: "us-east-1", AccessKey: "AK", SecretKey: "SK"})
+	m := Bedrock("anthropic.claude-sonnet-4-5-20250929-v1:0", ModelConfig{BaseURL: srv.URL, Region: "us-east-1", AccessKey: "AK", SecretKey: "SK"})
 	resp, err := m.Generate(context.Background(), Request{
 		System:   "be brief",
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},
@@ -149,5 +149,32 @@ func TestGeminiCachedTokens(t *testing.T) {
 	}
 	if resp.Usage != (Usage{In: 90, Out: 2, CacheRead: 60}) {
 		t.Fatalf("%+v", resp.Usage)
+	}
+}
+
+func TestBedrockCachePointOnlyWhereSupported(t *testing.T) {
+	yes := []string{"anthropic.claude-sonnet-4-5-20250929-v1:0", "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+		"anthropic.claude-3-5-haiku-20241022-v1:0", "amazon.nova-pro-v1:0"}
+	no := []string{"meta.llama3-70b-instruct-v1:0", "mistral.mistral-large-2402-v1:0", "anthropic.claude-v2:1",
+		"anthropic.claude-3-sonnet-20240229-v1:0", "anthropic.claude-3-5-sonnet-20240620-v1:0", "anthropic.claude-instant-v1"}
+	for _, id := range yes {
+		if !bedrockCaches(id) {
+			t.Errorf("%s should cache", id)
+		}
+	}
+	for _, id := range no {
+		if bedrockCaches(id) {
+			t.Errorf("%s should not cache", id)
+		}
+	}
+	var body map[string]any
+	srv := serveJSON(t, &body, `{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},"usage":{"inputTokens":1,"outputTokens":1}}`)
+	m := Bedrock("meta.llama3-70b-instruct-v1:0", ModelConfig{BaseURL: srv.URL, Region: "us-east-1", AccessKey: "AK", SecretKey: "SK"})
+	if _, err := m.Generate(context.Background(), Request{System: "s", Cache: true, Messages: []Message{{Role: RoleUser, Content: "hi"}},
+		Tools: []Tool{{Name: "t", Schema: objectSchema(map[string]any{})}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(body["system"].([]any)) != 1 || len(body["toolConfig"].(map[string]any)["tools"].([]any)) != 1 {
+		t.Fatalf("cache point sent to a model without caching: %#v", body)
 	}
 }

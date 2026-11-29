@@ -120,3 +120,56 @@ func TestBudgetIsPerRun(t *testing.T) {
 		}
 	}
 }
+
+type failing struct{ name string }
+
+func (f failing) Name() string { return f.name }
+func (failing) Generate(ctx context.Context, req kritrim.Request) (*kritrim.Response, error) {
+	return nil, &kritrim.StatusError{Provider: "x", Code: 503, Status: "503"}
+}
+func (f failing) Stream(ctx context.Context, req kritrim.Request, emit func(kritrim.Delta)) (*kritrim.Response, error) {
+	return f.Generate(ctx, req)
+}
+
+func TestBudgetPricesTheFallbackThatAnswered(t *testing.T) {
+	// The cheap primary fails; the expensive fallback answers and must be
+	// priced as itself.
+	tab := Table{"cheap": {In: 0.01}, "pricey": {In: 100}}
+	a, err := kritrim.New(kritrim.Config{
+		Model:    failing{"cheap"},
+		Fallback: []kritrim.Model{named{kritrim.Mock(kritrim.Turn{Text: "hi", Usage: kritrim.Usage{In: 10_000}}), "pricey"}},
+		Retry:    &kritrim.Retry{Max: 1},
+		Hooks:    Budget(tab, 0.5),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Run(context.Background(), "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stop != kritrim.StopHook { // 10k tokens at 100/M = 1.0 > 0.5
+		t.Fatalf("stop=%s: fallback priced as the primary", res.Stop)
+	}
+}
+
+func TestBudgetUnpricedFallbackEnds(t *testing.T) {
+	a, err := kritrim.New(kritrim.Config{
+		Model:    failing{"cheap"},
+		Fallback: []kritrim.Model{named{kritrim.Mock(kritrim.Turn{Text: "hi"}), "unknown"}},
+		Retry:    &kritrim.Retry{Max: 1},
+		Hooks:    Budget(Table{"cheap": {In: 1}}, 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Run(context.Background(), "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stop != kritrim.StopHook {
+		t.Fatalf("stop=%s", res.Stop)
+	}
+}

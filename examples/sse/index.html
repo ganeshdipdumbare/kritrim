@@ -15,16 +15,27 @@
 <div id="log"></div>
 <script>
 // POST + fetch streaming instead of EventSource, so the prompt stays out of the URL.
+// Each run has an AbortController: a new submit or the timeout aborts it, and the
+// server cancels the run when the connection drops.
+let current = null;
 document.getElementById('f').onsubmit = async (ev) => {
   ev.preventDefault();
   const out = document.getElementById('out'), log = document.getElementById('log');
   out.textContent = ''; log.textContent = '';
-  const resp = await fetch('/run', { method: 'POST', body: document.getElementById('p').value });
-  if (!resp.ok) { log.textContent = await resp.text(); return; }
+  if (current) current.abort();
+  const ctl = current = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 120000);
+  let resp;
+  try {
+    resp = await fetch('/run', { method: 'POST', body: document.getElementById('p').value, signal: ctl.signal });
+  } catch (e) { clearTimeout(timer); log.textContent = e.name === 'AbortError' ? 'aborted' : String(e); return; }
+  if (!resp.ok) { clearTimeout(timer); log.textContent = await resp.text(); return; }
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   for (;;) {
-    const { value, done } = await reader.read();
+    let chunk;
+    try { chunk = await reader.read(); } catch (e) { log.textContent += 'aborted'; break; }
+    const { value, done } = chunk;
     if (done) break;
     buf += value;
     let i;
@@ -37,5 +48,7 @@ document.getElementById('f').onsubmit = async (ev) => {
       else log.textContent += e.type + ' ';
     }
   }
+  clearTimeout(timer);
+  if (current === ctl) current = null;
 };
 </script>

@@ -101,10 +101,12 @@ func OTel(cfg OTLPConfig) kritrim.Hooks {
 						attrs: map[string]string{"model": model, "kind": "output"}})
 				if u := e.Response.Usage; u.CacheRead > 0 || u.CacheWrite > 0 {
 					r.points = append(r.points,
-						metricPoint{name: "kritrim.model.tokens", unit: "1", value: float64(u.CacheRead), integer: true,
-							attrs: map[string]string{"model": model, "kind": "cache_read"}},
-						metricPoint{name: "kritrim.model.tokens", unit: "1", value: float64(u.CacheWrite), integer: true,
-							attrs: map[string]string{"model": model, "kind": "cache_write"}})
+						// A metric of its own: these tokens are already in "input", so
+						// summing kritrim.model.tokens over kind stays the true total.
+						metricPoint{name: "kritrim.model.cache_tokens", unit: "1", value: float64(u.CacheRead), integer: true,
+							attrs: map[string]string{"model": model, "kind": "read"}},
+						metricPoint{name: "kritrim.model.cache_tokens", unit: "1", value: float64(u.CacheWrite), integer: true,
+							attrs: map[string]string{"model": model, "kind": "write"}})
 				}
 				r.logs = append(r.logs, logRecord{at: time.Now(), severity: 9, text: "model",
 					attrs: map[string]string{"model": model, "stop": e.Response.Stop}})

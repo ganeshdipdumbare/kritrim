@@ -153,3 +153,25 @@ func TestJobsOutliveRunAndMax(t *testing.T) {
 		t.Fatalf("%q %v", w, err)
 	}
 }
+
+// CallTool (and so mcpserver) gives every call a fresh run ID; jobs without a
+// thread must still be readable by the same user, and only by them.
+func TestJobsWithoutThread(t *testing.T) {
+	tool := NewTool("quick", "q", func(ctx context.Context, in struct{}) (string, error) { return "ok", nil })
+	jobs := NewJobs(JobsConfig{})
+	defer jobs.Close()
+	a := newAgent(t, Config{Model: Mock(), Tools: jobs.Wrap(tool)})
+	ctx := context.Background()
+	out, err := a.CallTool(ctx, "quick", map[string]any{}, User("u1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := jobField(t, out, "job_id")
+	w, err := a.CallTool(ctx, "job_wait", map[string]any{"job_id": id}, User("u1"))
+	if err != nil || jobField(t, w, "result") != "ok" {
+		t.Fatalf("%q %v", w, err)
+	}
+	if _, err := a.CallTool(ctx, "job_status", map[string]any{"job_id": id}, User("u2")); err == nil {
+		t.Fatal("another user read the job")
+	}
+}

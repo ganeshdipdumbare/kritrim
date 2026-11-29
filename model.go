@@ -53,6 +53,10 @@ type Response struct {
 	ToolCalls    []ToolCall
 	Usage        Usage
 	Stop         string // stop | tool_calls | length
+	// Model is the model that answered. The loop fills it in when the
+	// provider leaves it empty, so after a fallback it names the fallback,
+	// not Request.Model.
+	Model string
 }
 
 // ModelConfig configures a provider. The zero value reads the provider's

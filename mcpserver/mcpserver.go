@@ -261,11 +261,12 @@ func (s *Server) handle(ctx context.Context, m *message, opts []kritrim.Option) 
 }
 
 // ServeStdio serves newline-delimited JSON-RPC on r and w until r ends or
-// ctx is done. Tool calls run concurrently, up to Config.Concurrency, and a
-// notifications/cancelled from the client cancels its call.
+// ctx is done; either one cancels the calls still running. Tool calls run
+// concurrently, up to Config.Concurrency, a notifications/cancelled from the
+// client cancels its call, and a call reusing the id of one in flight is
+// refused.
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
-	defer stop()
 	var wmu sync.Mutex
 	enc := json.NewEncoder(w)
 	send := func(m *message) {
@@ -279,7 +280,12 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		wg      sync.WaitGroup
 		sem     = make(chan struct{}, s.cfg.Concurrency)
 	)
-	defer wg.Wait()
+	// Closing stdin is how MCP clients shut a stdio server down: cancel the
+	// calls still running, then wait for them, so the server stops promptly.
+	defer func() {
+		stop()
+		wg.Wait()
+	}()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), MaxMessage)
 	lines := make(chan []byte)
@@ -339,13 +345,21 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			}
 			continue
 		}
+		key := string(m.ID)
+		cmu.Lock()
+		_, busy := cancels[key]
+		cmu.Unlock()
+		if busy {
+			// Reusing an in-flight id would make the first call uncancellable.
+			send(fail(m.ID, errInvalidRequest, "id is already in use by a call in flight"))
+			continue
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 		cctx, cancel := context.WithCancel(ctx)
-		key := string(m.ID)
 		cmu.Lock()
 		cancels[key] = cancel
 		cmu.Unlock()

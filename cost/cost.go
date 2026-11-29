@@ -111,9 +111,15 @@ func Budget(t Table, limit float64) kritrim.Hooks {
 			if e.Response == nil {
 				return
 			}
-			p, ok := t.Lookup(e.Request.Model)
+			// Response.Model names a fallback that answered in the primary's
+			// place; Request.Model is only what was asked for.
+			model := e.Response.Model
+			if model == "" {
+				model = e.Request.Model
+			}
+			p, ok := t.Lookup(model)
 			if !ok {
-				e.End = fmt.Sprintf("cost: no price for model %q", e.Request.Model)
+				e.End = fmt.Sprintf("cost: no price for model %q", model)
 				return
 			}
 			id := kritrim.RunIDFrom(ctx)

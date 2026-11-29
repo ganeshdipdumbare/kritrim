@@ -640,6 +640,9 @@ func (a *Agent) modelStream(ctx context.Context, o runOptions, req *Request, emi
 				}
 			})
 			if err == nil {
+				if resp != nil && resp.Model == "" {
+					resp.Model = modelName(m)
+				}
 				return resp, nil
 			}
 			if ctx.Err() != nil || emitted || !a.cfg.Retry.retryable(err) {
@@ -665,6 +668,9 @@ func (a *Agent) modelGenerate(ctx context.Context, o runOptions, req *Request) (
 		for attempt := 0; ; attempt++ {
 			resp, err := m.Generate(ctx, *req)
 			if err == nil {
+				if resp != nil && resp.Model == "" {
+					resp.Model = modelName(m)
+				}
 				return resp, nil
 			}
 			if ctx.Err() != nil || !a.cfg.Retry.retryable(err) {
